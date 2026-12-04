@@ -2,10 +2,12 @@ from flask import Flask, jsonify, request
 from auth.clerk_auth import clerk_required
 from rate_limit import TokenBucketLimiter
 from auth.clerk_webhook import clerk_webhook_bp
+from coaching import init_coaching
 
 def create_app():
     app = Flask(__name__)
     app.register_blueprint(clerk_webhook_bp)
+    init_coaching(app)
     demo_limiter = TokenBucketLimiter(capacity=5, refill_per_second=0.5)
 
     @app.get("/api/health")

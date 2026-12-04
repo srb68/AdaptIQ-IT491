@@ -2,7 +2,7 @@ import os
 import unittest
 from functools import partial
 from http.client import HTTPConnection
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -12,6 +12,44 @@ import local_server
 
 
 class PreviewServerTest(unittest.TestCase):
+    def test_forwards_coaching_auth_and_retry_after(self):
+        received = []
+
+        class BackendHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                received.append((self.path, self.headers["Authorization"], body))
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Retry-After", "8")
+                self.end_headers()
+                self.wfile.write(b'{"error":"limited"}')
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), BackendHandler) as backend:
+            with patch.object(local_server.PreviewHandler, "api_port", backend.server_port):
+                with ThreadingHTTPServer(("127.0.0.1", 0), local_server.PreviewHandler) as preview:
+                    servers = (backend, preview)
+                    threads = [Thread(target=server.serve_forever) for server in servers]
+                    for thread in threads:
+                        thread.start()
+                    try:
+                        client = HTTPConnection("127.0.0.1", preview.server_port, timeout=3)
+                        self.addCleanup(client.close)
+                        path = "/api/v1/coaching"
+                        token = "Bearer test-token"
+                        body = b'{"requestType":"help"}'
+                        client.request("POST", path, body, {"Authorization": token, "Content-Type": "application/json"})
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 429)
+                        self.assertEqual(response.headers["Retry-After"], "8")
+                        self.assertEqual(response.read(), b'{"error":"limited"}')
+                        self.assertEqual(received, [(path, token, body)])
+                    finally:
+                        for server in servers:
+                            server.shutdown()
+                        for thread in threads:
+                            thread.join()
+
     def test_serves_public_config_without_exposing_environment_file(self):
         public_key = "pk_test_ZXhhbXBsZS50ZXN0JA=="
         with TemporaryDirectory() as directory:

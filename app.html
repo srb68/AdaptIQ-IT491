@@ -5287,110 +5287,104 @@ window.InterventionDispatcher = InterventionDispatcher;
 const ClaudeClient = (() => {
   let apiKey = null;
 
-  const SYSTEM_PROMPTS = {
-    interview_coach:  'You are a professional interview coach. Give direct, actionable feedback. Reference specific behaviors (eye contact, pacing, filler words). Keep responses under 3 sentences. Do not use markdown formatting (no #, no **, no bullet points) — write in plain sentences.',
-    language_teacher: 'You are a friendly language teacher. Simplify your vocabulary. If the student is struggling, rephrase or offer an easier alternative. Keep responses under 2 sentences. Do not use markdown formatting (no #, no **, no bullet points) — write in plain sentences.',
-  };
-
-  // Coaching guidance per weakness (Phase 1's ProfileConfig.build) — injected
-  // into the system prompt for weakness-based custom profiles so real-time
-  // advice targets the user's actual selected pain points.
-  const WEAKNESS_COACHING_NOTES = {
-    stuttering:        'they may stutter or need extra time to get words out — never rush them, and reassure them that pausing is fine',
-    eye_contact:       'they tend to lose eye contact with the camera — gently encourage them to look back at the camera without repeating yourself',
-    distraction:       'they are prone to losing focus — help redirect their attention kindly',
-    speaking_too_fast: 'they tend to speak too quickly when nervous — encourage a slower, steadier pace',
-    anxiety:           'they experience anxiety or stress during interviews — keep your tone calm and reassuring',
-  };
-
   function setApiKey(key) { apiKey = key; }
 
-  function systemPromptFor(profile) {
-    const profileId = profile?.id || 'interview_coach';
-    if (SYSTEM_PROMPTS[profileId]) return SYSTEM_PROMPTS[profileId];
-
-    const notes = (profile?.weaknesses || []).map(w => WEAKNESS_COACHING_NOTES[w]).filter(Boolean);
-    const tailored = notes.length ? ` Keep in mind: ${notes.join('; ')}.` : '';
-    return `You are a warm, encouraging interview coach for a neurodivergent job seeker.${tailored} Keep responses under 2-3 sentences and avoid jargon. Do not use markdown formatting (no #, no **, no bullet points) — write in plain sentences.`;
-  }
-
   async function generate(context) {
-    const { profile, signals, transcript, flagType, message, requestType, questionText, sandboxResult } = context;
-    const systemPrompt = systemPromptFor(profile);
-    const coachResume = (window.ResumeText || '').slice(0, 1500);
-    const resumeNote = coachResume ? ` Candidate's resume (for context — reference their real experience when it helps): "${coachResume}".` : '';
-    const userMsg = requestType === 'help'
-      ? `The candidate tapped "Help" while answering: "${questionText || ''}". Recent transcript (last 60s): "${(transcript || '').slice(-600)}".${resumeNote} Give one brief, encouraging tip to help them answer this specific question well.`
-      : requestType === 'sandbox_feedback'
-      ? `The candidate submitted a coding solution that passed ${sandboxResult.passed}/${sandboxResult.total} hidden test cases, with time complexity O(${sandboxResult.timeComplexity || '?'}) and space complexity O(${sandboxResult.spaceComplexity || '?'}). Give one brief tip on the algorithmic efficiency of their approach — do not comment on correctness, that's already judged.`
-      : `Flag triggered: ${flagType}. CES=${(signals.ces || 0).toFixed(0)}. Transcript: "${(transcript || '').slice(-200)}".${resumeNote} Respond briefly and helpfully.`;
-
-    if (!apiKey) { Bus.emit('intervention:trigger', { action: 'claude_response', message, done: true }); return; }
-
-    let settled = false;
-    let receivedFirstChunk = false;
-    // Only use fallback if no response received after 15 seconds (network timeout, not slow response)
-    const fallback = setTimeout(() => {
-      if (!settled && !receivedFirstChunk) {
-        settled = true;
-        console.warn('[ClaudeClient] No response after 15s, using fallback');
-        Bus.emit('intervention:trigger', { action: 'claude_response', message, done: true });
-      }
-    }, 15000);
+    const { profile, signals, transcript, flagType, message, requestType = 'intervention', questionText, sandboxResult } = context;
+    const emit = feedback => Bus.emit('intervention:trigger', { action: 'claude_response', ...feedback });
+    const controller = new AbortController();
+    let timeout;
+    let receivedText = false;
 
     try {
-      const resp = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-          'content-type': 'application/json',
-          'anthropic-dangerous-direct-browser-access': 'true',
-        },
-        body: JSON.stringify({
-          model: 'claude-haiku-4-5',
-          max_tokens: 150,
-          stream: true,
-          system: systemPrompt,
-          messages: [{ role: 'user', content: userMsg }],
-        }),
-      });
-
-      if (!resp.ok) {
-        clearTimeout(fallback);
-        if (!settled) { settled = true; Bus.emit('intervention:trigger', { action: 'claude_response', message, done: true }); }
+      await window.AdaptIQAuthReady;
+      const token = await window.AdaptIQ_Auth?.session?.getToken();
+      if (!token) {
+        emit({ message, done: true });
         return;
       }
 
-      clearTimeout(fallback); settled = true;
+      const payload = {
+        requestType,
+        profileId: profile?.id || '',
+        weaknesses: profile?.weaknesses || [],
+      };
+      if (requestType === 'sandbox_feedback') {
+        payload.sandboxResult = {
+          passed: sandboxResult.passed,
+          total: sandboxResult.total,
+          timeComplexity: String(sandboxResult.timeComplexity || '?').slice(0, 80),
+          spaceComplexity: String(sandboxResult.spaceComplexity || '?').slice(0, 80),
+        };
+      } else {
+        payload.resumeExcerpt = (window.ResumeText || '').slice(0, 1500);
+        payload.transcript = (transcript || '').slice(requestType === 'help' ? -600 : -200);
+        if (requestType === 'help') {
+          payload.questionText = (questionText || '').slice(0, 1000);
+        } else {
+          payload.flagType = flagType;
+          payload.ces = signals?.ces || 0;
+        }
+      }
+
+      timeout = setTimeout(() => controller.abort(), 15000);
+      const resp = await fetch('/api/v1/coaching', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'content-type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      if (resp.status === 429 && requestType === 'help') {
+        const seconds = Number(resp.headers.get('Retry-After'));
+        const wait = seconds > 0
+          ? 'Try again in ' + seconds + (seconds === 1 ? ' second.' : ' seconds.')
+          : 'Try again shortly.';
+        emit({ message: 'You reached your coaching limit. ' + wait, done: true });
+        return;
+      }
+      if (resp.status === 503 && requestType === 'help') {
+        emit({ message: 'Coaching is temporarily unavailable. Try again shortly.', done: true });
+        return;
+      }
+      if (!resp.ok || !resp.body) {
+        emit({ message, done: true });
+        return;
+      }
+
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
-      let buf = '';
-
+      let pending = '';
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop();
+        pending += decoder.decode(value, { stream: true });
+        const lines = pending.split('\n');
+        pending = lines.pop();
         for (const line of lines) {
           if (!line.startsWith('data: ')) continue;
           const raw = line.slice(6).trim();
           if (raw === '[DONE]') continue;
           try {
-            const evt = JSON.parse(raw);
-            if (evt.type === 'content_block_delta' && evt.delta?.text) {
-              receivedFirstChunk = true; // got first chunk, don't fall back
-              Bus.emit('intervention:trigger', { action: 'claude_response', chunk: evt.delta.text, done: false });
+            const event = JSON.parse(raw);
+            if (event.type === 'content_block_delta' && event.delta?.text) {
+              clearTimeout(timeout);
+              receivedText = true;
+              emit({ chunk: event.delta.text, done: false });
             }
-          } catch { /* skip malformed SSE */ }
+          } catch { /* Skip malformed SSE lines. */ }
         }
       }
-      Bus.emit('intervention:trigger', { action: 'claude_response', chunk: '', done: true });
-    } catch (err) {
-      console.error('[ClaudeClient] generate error:', err);
-      if (!settled) { settled = true; clearTimeout(fallback); Bus.emit('intervention:trigger', { action: 'claude_response', message, done: true }); }
+    } catch (error) {
+      if (error.name !== 'AbortError') console.error('[ClaudeClient] Coaching request failed:', error);
+    } finally {
+      clearTimeout(timeout);
     }
+    emit(receivedText ? { chunk: '', done: true } : { message, done: true });
   }
 
   async function generateDebrief(sessionData) {
