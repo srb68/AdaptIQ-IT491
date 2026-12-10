@@ -3968,9 +3968,12 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
 
   <script src="metrics-math.js"></script>
   <script src="speaking-pace.js"></script>
+  <script src="telemetry-batches.js"></script>
   <script>
     // === SENSORS MODULE === //
 // === ADAPTIQ SENSORS MODULE === //
+
+let interviewTelemetry = null;
 
 // ─── SignalBuffer ────────────────────────────────────────────────────────────
 class SignalBuffer {
@@ -3985,6 +3988,7 @@ class SignalBuffer {
   }
 
   values() { return [...this._buf]; }
+  clear() { this._buf.length = 0; }
 
   mean() {
     if (!this._buf.length) return 0;
@@ -4175,6 +4179,7 @@ const GazeEngine = (() => {
   let videoEl  = null;
   let loopId   = null;
   let running  = false;
+  let pendingFrame = null;
   let latest   = { gds: 0, osr: 0, x: 0, y: 0 };
 
   let baseline     = null;
@@ -4265,7 +4270,8 @@ const GazeEngine = (() => {
       return;
     }
 
-    if (!running || !baseline) return; // no real calibration baseline — skip tracking
+    const telemetry = pendingFrame?.telemetry;
+    if (!running || !baseline || !telemetry || telemetry !== interviewTelemetry) return;
 
     const raw = _irisToScreen(iris, head);
     const x = kalmanX(raw.x);
@@ -4290,7 +4296,7 @@ const GazeEngine = (() => {
     const osr = (outside / gazeHistory.length) * 100;
 
     latest = { gds: Math.round(gds), osr: Math.round(osr), x, y };
-    Bus.emit('signal:gaze', latest);
+    telemetry.addGaze(latest);
   }
 
   async function init(video) {
@@ -4538,19 +4544,30 @@ const GazeEngine = (() => {
     if (running || !faceMesh) return;
     running = true;
     loopId = setInterval(async () => {
-      if (videoEl.readyState >= 2) {
-        try { await faceMesh.send({ image: videoEl }); }
-        catch (e) { console.warn('[GazeEngine] send error:', e); }
-      }
+      if (pendingFrame || videoEl.readyState < 2) return;
+      pendingFrame = { telemetry: interviewTelemetry };
+      try { await faceMesh.send({ image: videoEl }); }
+      catch (e) { console.warn('[GazeEngine] send error:', e); }
+      finally { pendingFrame = null; }
     }, 100);
   }
   function stop()  {
     running = false;
     if (loopId) { clearInterval(loopId); loopId = null; }
+    reset();
+  }
+  function reset() {
+    if (pendingFrame) pendingFrame.telemetry = null;
+    xBuf.clear();
+    yBuf.clear();
+    gazeHistory.length = 0;
+    kalmanX = makeKalman1D();
+    kalmanY = makeKalman1D();
+    latest = { gds: 0, osr: 0, x: 0, y: 0 };
   }
   function getLatest() { return latest; }
 
-  return { init, startCalibration, startMultiPointCalibration, start, stop, getLatest };
+  return { init, startCalibration, startMultiPointCalibration, start, stop, reset, getLatest };
 })();
 
 window.GazeEngine = GazeEngine;
@@ -4599,7 +4616,7 @@ const AudioEngine = (() => {
   let srSupported = false;    // Web Speech API availability (false on Firefox)
 
   let latestFeatures = { rms: 0, spectralCentroid: 0 };
-  let latest = { ves: 0, pvs: 0, silr: 0, sr: 0, wpm: null, transcript: '' };
+  let latest = { ves: 0, pvs: 0, silr: 0, sr: 0, wpm: null };
 
   function _rmsFromAnalyser() {
     const buf = new Float32Array(analyser.fftSize);
@@ -4821,6 +4838,7 @@ const AudioEngine = (() => {
   }
 
   function _computeSignals() {
+    if (!interviewTelemetry) return;
     try {
       const MM = window.MetricsMath;
       const rms = (meydaAnalyzer && latestFeatures?.rms != null)
@@ -4875,9 +4893,8 @@ const AudioEngine = (() => {
         silr: Math.round(silr),
         sr: Math.round(sr),
         wpm: wpm != null ? Math.round(wpm) : null,
-        transcript: _flatTranscript(),
       };
-      Bus.emit('signal:audio', latest);
+      interviewTelemetry.addAudio(latest);
     } catch (err) {
       console.warn('[AudioEngine] compute error:', err);
     }
@@ -4894,15 +4911,16 @@ const AudioEngine = (() => {
     speechRequested = false;
     cancelRecognitionRetry();
     if (recognitionActive) recognition.abort();
-    if (!running) return;
     running = false;
     if (meydaAnalyzer) try { meydaAnalyzer.stop(); } catch {}
-    if (intervalId)    clearInterval(intervalId);
+    if (intervalId !== null) clearInterval(intervalId);
+    intervalId = null;
+    clearTelemetry();
   }
 
   function _flatTranscript() { return transcript.map(s => s.text).join(' '); }
 
-  function getLatest()    { return latest; }
+  function getLatest()    { return { ...latest, transcript: _flatTranscript() }; }
   function getTranscript(){ return _flatTranscript(); }
   function getTranscriptSegments() { return [...transcript]; }
   function hasSpeechRecognition() { return srSupported; }
@@ -4913,12 +4931,19 @@ const AudioEngine = (() => {
   function reset() {
     transcript = [];
     lastFinalTime = null;
+    clearTelemetry();
+  }
+
+  function clearTelemetry() {
+    rmsBuf.clear();
     wordTimestamps = [];
     silenceWindows.length = 0;
     rmsHistory = [];
     f0Samples = [];
     speakingWindows = [];
     silenceThreshold = 0.01;
+    latestFeatures = null;
+    latest = { ves: 0, pvs: 0, silr: 0, sr: 0, wpm: null };
   }
 
   return {
@@ -5186,13 +5211,15 @@ const AnomalyDetector = (() => {
 
   function clamp(v, lo = 0, hi = 100) { return Math.max(lo, Math.min(hi, v)); }
 
-  function makeBuffer() {
-    return (typeof SignalBuffer !== 'undefined') ? new SignalBuffer(60) : null;
+  function makeBuffer(name) {
+    // Gaze used to publish at 10 Hz. Keep about six seconds of gaze history.
+    const size = name === 'gds' || name === 'osr' ? 12 : 60;
+    return new SignalBuffer(size);
   }
 
   function resetState() {
     buffers = {};
-    SIGNAL_NAMES.forEach(n => { buffers[n] = makeBuffer(); });
+    SIGNAL_NAMES.forEach(n => { buffers[n] = makeBuffer(n); });
     latestSignals = {};
     flagOnsetTimes = {};
     isCalibrating = true;
@@ -5200,8 +5227,8 @@ const AnomalyDetector = (() => {
   }
 
   function pushToBuffer(name, value) {
-    if (!buffers[name]) buffers[name] = makeBuffer();
-    if (buffers[name]) buffers[name].push(value);
+    if (!buffers[name]) buffers[name] = makeBuffer(name);
+    buffers[name].push(value);
   }
 
   function getZ(name) {
@@ -5280,7 +5307,7 @@ const AnomalyDetector = (() => {
   function init(profile) { activeProfile = profile; resetState(); }
   function start() {
     if (detectionInterval) clearInterval(detectionInterval);
-    detectionInterval = setInterval(() => { try { detectionCycle(); } catch (e) { console.error('[AnomalyDetector]', e); } }, 100);
+    detectionInterval = setInterval(() => { try { detectionCycle(); } catch (e) { console.error('[AnomalyDetector]', e); } }, TELEMETRY_BATCH_MS);
   }
   function stop() { if (detectionInterval) { clearInterval(detectionInterval); detectionInterval = null; } }
   function reset() { stop(); resetState(); }
@@ -5290,14 +5317,17 @@ const AnomalyDetector = (() => {
     latestSignals.et = et || 0; latestSignals.hpd = hpd || 0; latestSignals.bra = bra || 0;
     pushToBuffer('et', latestSignals.et); pushToBuffer('hpd', latestSignals.hpd); pushToBuffer('bra', latestSignals.bra);
   });
-  Bus.on('signal:gaze', ({ gds, osr }) => {
-    latestSignals.gds = gds || 0; latestSignals.osr = osr || 0;
-    pushToBuffer('gds', latestSignals.gds); pushToBuffer('osr', latestSignals.osr);
-  });
-  Bus.on('signal:audio', ({ ves, pvs, silr, sr }) => {
-    latestSignals.ves = ves || 0; latestSignals.pvs = pvs || 0; latestSignals.silr = silr || 0; latestSignals.sr = sr || 0;
-    pushToBuffer('ves', latestSignals.ves); pushToBuffer('pvs', latestSignals.pvs);
-    pushToBuffer('silr', latestSignals.silr); pushToBuffer('sr', latestSignals.sr);
+  Bus.on('signal:batch', ({ gaze, audio }) => {
+    if (gaze) {
+      latestSignals.gds = gaze.gds; latestSignals.osr = gaze.osr;
+      pushToBuffer('gds', gaze.gds); pushToBuffer('osr', gaze.osr);
+    }
+    if (audio) {
+      latestSignals.ves = audio.ves; latestSignals.pvs = audio.pvs;
+      latestSignals.silr = audio.silr; latestSignals.sr = audio.sr;
+      pushToBuffer('ves', audio.ves); pushToBuffer('pvs', audio.pvs);
+      pushToBuffer('silr', audio.silr); pushToBuffer('sr', audio.sr);
+    }
   });
   Bus.on('profile:selected', ({ id, config }) => { init(config); });
 
@@ -5525,15 +5555,15 @@ window.ClaudeClient = ClaudeClient;
 const InterviewScorecard = (() => {
   const FILLER_RE = /\b(um|uh|like|you know|basically|actually|literally)\b/gi;
   let totalFrames = 0, framesWithGoodEyeContact = 0;
-  let hpdValues = [], fillerCount = 0, wordCount = 0;
+  let hpdValues = [];
   let latestPvs = 0, latestSilr = 0, latestSr = 0;
-  let scoreInterval = null, signalUpdateHandler = null, audioHandler = null;
+  let scoreInterval = null, signalUpdateHandler = null, batchHandler = null;
 
   function clamp(v) { return Math.max(0, Math.min(100, v)); }
 
   function reset() {
     totalFrames = 0; framesWithGoodEyeContact = 0; hpdValues = [];
-    fillerCount = 0; wordCount = 0; latestPvs = 0; latestSilr = 0; latestSr = 0;
+    latestPvs = 0; latestSilr = 0; latestSr = 0;
   }
 
   function getScores() {
@@ -5550,6 +5580,9 @@ const InterviewScorecard = (() => {
     const srAvailable = window.AudioEngine?.hasSpeechRecognition?.() ?? true;
     let speechClarity = null;
     if (srAvailable) {
+      const transcript = window.AudioEngine?.getTranscript?.() || '';
+      const fillerCount = (transcript.match(FILLER_RE) || []).length;
+      const wordCount = transcript.trim().split(/\s+/).filter(Boolean).length;
       const fillerPenalty = wordCount > 0 ? (fillerCount / wordCount) * 100 : 0;
       speechClarity = clamp(100 - latestSr - fillerPenalty);
     }
@@ -5559,36 +5592,37 @@ const InterviewScorecard = (() => {
     return { eyeContact, headStability, vocalConfidence, speechClarity, overall, grade };
   }
 
-  function init() {
-    reset();
+  function stop() {
     if (signalUpdateHandler) Bus.off('signal:update', signalUpdateHandler);
-    if (audioHandler) Bus.off('signal:audio', audioHandler);
+    if (batchHandler) Bus.off('signal:batch', batchHandler);
+    if (scoreInterval !== null) clearInterval(scoreInterval);
+    signalUpdateHandler = batchHandler = scoreInterval = null;
+    reset();
+  }
 
+  function init() {
+    stop();
     signalUpdateHandler = ({ osr, hpd }) => {
       // Skip counting during baseline calibration window — would skew percentages
       if (window.AnomalyDetector?.isCalibrating) return;
       totalFrames++;
       if ((osr || 0) < 30) framesWithGoodEyeContact++;
-      if (hpd !== undefined) { hpdValues.push(hpd); if (hpdValues.length > 300) hpdValues.shift(); }
-    };
-    audioHandler = ({ pvs, silr, sr, transcript }) => {
-      latestPvs = pvs || 0; latestSilr = silr || 0; latestSr = sr || 0;
-      if (transcript) {
-        fillerCount = (transcript.match(FILLER_RE) || []).length;
-        wordCount = transcript.trim().split(/\s+/).filter(Boolean).length;
+      if (hpd !== undefined) {
+        hpdValues.push(hpd);
+        if (hpdValues.length > 30000 / TELEMETRY_BATCH_MS) hpdValues.shift();
       }
+    };
+    batchHandler = ({ audio }) => {
+      if (!audio) return;
+      latestPvs = audio.pvs; latestSilr = audio.silr; latestSr = audio.sr;
     };
 
     Bus.on('signal:update', signalUpdateHandler);
-    Bus.on('signal:audio', audioHandler);
-    if (scoreInterval) clearInterval(scoreInterval);
+    Bus.on('signal:batch', batchHandler);
     scoreInterval = setInterval(() => { try { Bus.emit('scores:update', getScores()); } catch (e) { console.error('[InterviewScorecard]', e); } }, 2000);
   }
 
-  // Init for ALL profiles — scorecard metrics are universal
-  Bus.on('profile:selected', ({ id, config }) => { if (config) return; init(); });
-
-  return { init, reset, getScores };
+  return { init, reset, stop, getScores };
 })();
 
 window.InterviewScorecard = InterviewScorecard;
@@ -5692,10 +5726,17 @@ window.BrainManager = {
     Bus.emit('profile:selected', { id, config: profile });
     AnomalyDetector.init(profile);
     InterventionDispatcher.init(profile);
-    InterviewScorecard.init(); // always run scorecard — metrics useful for all profiles
   },
-  start()      { AnomalyDetector.start(); },
-  stop()       { AnomalyDetector.stop(); },
+  start() {
+    AnomalyDetector.reset();
+    InterviewScorecard.init();
+    AnomalyDetector.start();
+  },
+  stop() { AnomalyDetector.stop(); },
+  reset() {
+    AnomalyDetector.reset();
+    InterviewScorecard.stop();
+  },
   endSession(paceSummary) { return SessionManager.endSession(paceSummary); },
 };
   </script>
@@ -5873,8 +5914,14 @@ return {
       let mediaStream = null; // shared stream for both video and audio
       let microphoneError = null;
       Bus.on('session:started', () => {
+        const sessionId = crypto.randomUUID();
+        interviewTelemetry?.discard();
+        window.GazeEngine?.reset();
+        AudioEngine.reset();
         window.SessionManager?.start();
-        speakingPace.start(crypto.randomUUID(), QuestionManager.current);
+        const startedAt = speakingPace.start(sessionId, QuestionManager.current);
+        interviewTelemetry = createTelemetryBatcher(sessionId, startedAt, batch => Bus.emit('signal:batch', batch));
+        window.BrainManager?.start();
         AudioEngine.startSpeech();
         if (microphoneError) AudioEngine.speechError(microphoneError);
       });
@@ -5883,7 +5930,11 @@ return {
       });
       Bus.on('microphone:changed', ({ muted }) => AudioEngine.setSpeechMuted(muted));
       window.addEventListener('pagehide', () => {
-        AudioEngine.stop();
+        interviewTelemetry?.discard();
+        interviewTelemetry = null;
+        window.SensorManager?.stop();
+        window.BrainManager?.reset();
+        AudioEngine.reset();
         speakingPace.clear();
       });
 
@@ -5896,7 +5947,7 @@ return {
         const apiKey = document.getElementById('api-key-input')?.value?.trim();
         if (apiKey && window.ClaudeClient) ClaudeClient.setApiKey(apiKey);
 
-        // Init brain (registers profile config on brain modules; start() deferred until sensors are live)
+        // Register the profile. Detection starts with the interview.
         // weaknesses (multi-select picker) takes priority; id is the legacy single-select path.
         if (window.BrainManager) BrainManager.init(weaknesses && weaknesses.length ? weaknesses : id);
 
@@ -5924,9 +5975,6 @@ return {
             await SensorManager.init(videoEl, mediaStream); // FaceEngine emits models:loaded when models finish
             SensorManager.start();
 
-            // Start anomaly detection only after sensors are live
-            if (window.BrainManager) BrainManager.start();
-
             // Silent background calibration — no UI blocking
             if (mediaStream.getVideoTracks().length) SensorManager.startCalibration().catch(() => {});
           } catch (err) {
@@ -5946,7 +5994,6 @@ return {
           }
         } else if (sensorsInitialized && mediaStream) {
           SensorManager.start();
-          BrainManager.start();
         }
       });
 
@@ -5955,23 +6002,28 @@ return {
         const button = event.currentTarget;
         button.disabled = true;
         const endTime = performance.now();
-        await AudioEngine.flushSpeech();
-        const paceSummary = speakingPace.finish(endTime);
-        if (paceSummary) {
-          paceSummary.recognition = AudioEngine.getSpeechDiagnostics();
-          const elapsedMs = paceSummary.answers.at(-1)?.endMs ?? 0;
-          const words = paceSummary.recognition.recognizedWords;
-          paceSummary.overallWpm = words > 0 && elapsedMs > 0
-            ? Math.round(words * 60000 / elapsedMs)
-            : null;
+        const telemetry = interviewTelemetry;
+        interviewTelemetry = null;
+        try {
+          window.BrainManager?.stop();
+          telemetry?.finish(endTime);
+          await AudioEngine.flushSpeech();
+          const paceSummary = speakingPace.finish(endTime);
+          if (paceSummary) {
+            paceSummary.recognition = AudioEngine.getSpeechDiagnostics();
+            const elapsedMs = paceSummary.answers.at(-1)?.endMs ?? 0;
+            const words = paceSummary.recognition.recognizedWords;
+            paceSummary.overallWpm = words > 0 && elapsedMs > 0
+              ? Math.round(words * 60000 / elapsedMs)
+              : null;
+          }
+          await window.BrainManager?.endSession(paceSummary);
+        } finally {
+          window.SensorManager?.stop();
+          window.BrainManager?.reset();
+          window.InterventionDispatcher?.reset();
+          button.disabled = false;
         }
-        if (window.SensorManager) SensorManager.stop();
-        if (window.BrainManager) {
-          BrainManager.stop();      // stops AnomalyDetector — no more flags or popups
-          BrainManager.endSession(paceSummary);
-        }
-        if (window.InterventionDispatcher) InterventionDispatcher.reset();
-        button.disabled = false;
       });
     })();
   </script>

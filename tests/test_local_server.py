@@ -55,9 +55,9 @@ class PreviewServerTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "index.html").write_text("Public homepage", encoding="utf-8")
-            auth_scripts = ("api-client.js", "practice-auth-guard.js")
-            for script_name in auth_scripts:
-                (root / script_name).write_text("// Public auth script", encoding="utf-8")
+            public_scripts = ("api-client.js", "practice-auth-guard.js", "telemetry-batches.js")
+            for script_name in public_scripts:
+                (root / script_name).write_text("// Public script", encoding="utf-8")
             (root / ".env").write_text(
                 f"CLERK_PUBLISHABLE_KEY={public_key}\nCLERK_SECRET_KEY=private-test-value\n",
                 encoding="utf-8",
@@ -76,11 +76,11 @@ class PreviewServerTest(unittest.TestCase):
                         script = response.read().decode()
                         self.assertIn(public_key, script)
                         self.assertNotIn("private-test-value", script)
-                        for script_name in auth_scripts:
+                        for script_name in public_scripts:
                             client.request("GET", f"/{script_name}")
                             response = client.getresponse()
                             self.assertEqual(response.status, 200)
-                            self.assertEqual(response.read(), b"// Public auth script")
+                            self.assertEqual(response.read(), b"// Public script")
                         for private_path in ("/.env", "/%2eenv", "/backend/app.py"):
                             client.request("GET", private_path)
                             response = client.getresponse()

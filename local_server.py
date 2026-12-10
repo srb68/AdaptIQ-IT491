@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 PUBLIC_FILES = {
     "/index.html", "/app.html", "/auth.js", "/api-client.js", "/practice-auth-guard.js",
     "/metrics-math.js", "/platform.js",
-    "/resume-worker.js", "/speaking-pace.js", "/tracker.js", "/ui.js",
+    "/resume-worker.js", "/speaking-pace.js", "/telemetry-batches.js", "/tracker.js", "/ui.js",
     "/integration/test.html", "/integration/brain.js",
     "/perception/test.html", "/perception/sensors.js",
 }

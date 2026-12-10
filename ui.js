@@ -45,7 +45,6 @@ window.AdaptIQ_UI = (() => {
     sparkBuffers: { gds: [], hpd: [], ves: [], ces: [], silr: [] },
     maxSparkPoints: 40,
     mode: 'simple',
-    gazeLastRenderTime: 0,
     // New: per-question tracking
     questionIndex: 0,
     questionSnapshots: Array.from({ length: 30 }, () => ({
@@ -900,17 +899,12 @@ state.sessionTimerInterval = setInterval(() => {
       setBarWidth('bar-osr', data.osr);
     }
 
-    // Gaze dot: Technical Mode only, capped at 10fps
-    if (state.mode === 'technical') {
-      const now = Date.now();
-      if (now - state.gazeLastRenderTime >= 100) {
-        state.gazeLastRenderTime = now;
-        const dot = document.getElementById('gaze-dot');
-        if (dot && data.x !== undefined && data.y !== undefined) {
-          dot.style.display = 'block';
-          dot.style.left = `${data.x}px`;
-          dot.style.top  = `${data.y}px`;
-        }
+    if (state.mode === 'technical' && data.x !== undefined && data.y !== undefined) {
+      const dot = document.getElementById('gaze-dot');
+      if (dot) {
+        dot.style.display = 'block';
+        dot.style.left = `${data.x}px`;
+        dot.style.top = `${data.y}px`;
       }
     }
   }
@@ -1640,7 +1634,10 @@ state.sessionTimerInterval = setInterval(() => {
   function attachBusListeners() {
     Bus.on('signal:update',         updateSignal);
     Bus.on('signal:face',           handleFaceSignal);
-    Bus.on('signal:gaze',           handleGazeSignal);
+    Bus.on('signal:batch', ({ gaze, audio }) => {
+      if (gaze) handleGazeSignal(gaze);
+      if (audio) updateSensorDot('mic', 'active', 'Microphone active');
+    });
     Bus.on('intervention:trigger',  handleIntervention);
     Bus.on('scores:update',         handleScoresUpdate);
     Bus.on('calibration:complete',  handleCalibrationComplete);
@@ -1659,12 +1656,6 @@ state.sessionTimerInterval = setInterval(() => {
       document.getElementById('summary-ai-insights').hidden = false;
     });
 
-    // Sensor dot wiring — camera handled via handleFaceSignal → updateVideoStatus
-    Bus.on('signal:audio', (data) => {
-      if (data && data.ves !== undefined) {
-        updateSensorDot('mic', 'active', 'Microphone active');
-      }
-    });
     Bus.on('claude:ready', () => {
       updateSensorDot('ai', 'active', 'AI ready');
     });

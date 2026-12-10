@@ -4,6 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const createSpeakingPace = require('../speaking-pace.js');
+const createTelemetryBatcher = require('../telemetry-batches.js');
 
 const readPage = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const homepage = readPage('index.html');
@@ -359,6 +360,7 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   assert.notEqual(start, -1);
   const document = pageElements();
   const listeners = new Map();
+  const pageEvents = new Map();
   const mediaRequests = [];
   const audioOnly = { getVideoTracks: () => [], getAudioTracks: () => [{}] };
   let now = 0;
@@ -367,11 +369,25 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   let summary;
   let initializedStream;
   let sensorsStopped = false;
+  let brainResets = 0;
+  const batches = [];
+  const sandbox = {
+    interviewTelemetry: null,
+    createTelemetryBatcher(sessionId, startedAt, publish) {
+      return createTelemetryBatcher(sessionId, startedAt, publish, {
+        now: () => now,
+        schedule: () => 1,
+        cancel() {},
+      });
+    },
+  };
   const AudioEngine = {
     reset() {},
     getSpeechDiagnostics() { return { supported: true, recognizedWords: 289, speechStarts: 1, speechEnds: 1, error: null }; },
     startSpeech() { speechStarted = true; },
     async flushSpeech() {
+      assert.equal(sandbox.interviewTelemetry, null);
+      assert.equal(batches.length, 1);
       now += 500;
       speakingPace.finalResult('Let me start again. Sample answer text.', 0.9);
     },
@@ -384,12 +400,17 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   };
   const BrainManager = {
     init() {}, start() {}, stop() {},
+    reset() { brainResets++; },
     endSession(result) { summary = result; },
   };
-  await vm.runInNewContext(interview.slice(start, interview.indexOf('</script>', start)), {
-    window: { AudioEngine, QuestionManager, SensorManager, BrainManager, addEventListener() {} },
+  Object.assign(sandbox, {
+    window: { AudioEngine, QuestionManager, SensorManager, BrainManager,
+      addEventListener(name, listener) { pageEvents.set(name, listener); } },
     AudioEngine, QuestionManager, SensorManager, BrainManager, speakingPace, document,
-    Bus: { on(event, listener) { listeners.set(event, listener); } },
+    Bus: {
+      on(event, listener) { listeners.set(event, listener); },
+      emit(event, batch) { if (event === 'signal:batch') batches.push(batch); },
+    },
     performance: { now: () => now },
     crypto: { randomUUID: () => 'practice-session' },
     navigator: { mediaDevices: {
@@ -400,6 +421,7 @@ test('app wiring falls back to microphone-only practice and passes the review a 
       },
     } },
   });
+  await vm.runInNewContext(interview.slice(start, interview.indexOf('</script>', start)), sandbox);
   await listeners.get('profile:selected')({ weaknesses: ['stuttering'] });
   assert.equal(mediaRequests.length, 2);
   assert.equal(mediaRequests[1].audio, true);
@@ -411,14 +433,18 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   speakingPace.speechStart();
   now = 2000;
   speakingPace.speechEnd();
-  now = 143000;
+  now = 143100;
+  const activeTelemetry = sandbox.interviewTelemetry;
+  activeTelemetry.addAudio({ ves: 2, pvs: 3, silr: 4, sr: 5 });
+  now = 143200;
   const end = document.getElementById('btn-end-session');
   await end.listeners.click({ currentTarget: end });
   assert.equal(sensorsStopped, true);
+  assert.equal(brainResets, 1);
   assert.equal(end.disabled, false);
   assert.equal(summary.sessionId, 'practice-session');
   assert.equal(summary.recognition.recognizedWords, 289);
-  assert.equal(summary.answers[0].answerLengthMs, 143000);
+  assert.equal(summary.answers[0].answerLengthMs, 143200);
   assert.equal(summary.overallWpm, 121);
   assert.equal(summary.status, 'not enough data');
   assert.equal(summary.findings[0].kind, 'possible_restart');
@@ -426,4 +452,18 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   assert.equal(summary.findings[0].endMs, 2000);
   assert.match(summary.findings[0].message, /may have restarted a sentence/);
   assert.doesNotMatch(JSON.stringify(summary), /Sample answer text/);
+  assert.equal(batches[0].sessionId, summary.sessionId);
+  assert.equal(batches[0].startMs, 143000);
+  assert.equal(batches[0].endMs, 143200);
+  assert.equal(batches[0].partial, true);
+
+  listeners.get('session:started')();
+  const abandonedTelemetry = sandbox.interviewTelemetry;
+  abandonedTelemetry.addGaze({ gds: 5, osr: 20 });
+  pageEvents.get('pagehide')();
+  assert.equal(sandbox.interviewTelemetry, null);
+  assert.equal(brainResets, 2);
+  now += 200;
+  abandonedTelemetry.finish();
+  assert.equal(batches.length, 1);
 });
