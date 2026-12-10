@@ -1,10 +1,9 @@
 // === ADAPTIQ RUNTIME CONFIG ===
-// Server-side configuration. The UI never asks the user for any of this.
+// Browser configuration.
 //
-// claudeApiKey: enables AI coach responses and question generation.
-// SECURITY NOTE: anything placed here is downloadable by every visitor.
-// For a real production deployment, leave this empty and route Claude calls
-// through a server proxy (e.g. a Firebase Cloud Function) that holds the key.
+// claudeApiKey is used by legacy browser features such as question generation.
+// Leave it empty on shared deployments. In-session coaching uses the Flask
+// endpoint and its server-side ANTHROPIC_API_KEY.
 window.ADAPTIQ_CONFIG = {
   clerkPublishableKey: "", // Browser-safe Clerk publishable key (pk_...).
   claudeApiKey: "",

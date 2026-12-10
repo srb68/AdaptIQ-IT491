@@ -56,11 +56,11 @@
 
 
 
-  async function authenticatedFetch(path, options = {}) {
+  async function authenticatedFetch(path, { sameOrigin = false, ...options } = {}) {
     const token = await getAccessToken();
 
     const response = await fetch(
-      `${API_BASE_URL}${path}`,
+      sameOrigin ? path : `${API_BASE_URL}${path}`,
       {
         ...options,
         headers: {

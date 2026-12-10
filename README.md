@@ -54,6 +54,8 @@ Open the local URL shown in your terminal. Allow camera and microphone access wh
 
 The preview server reads `CLERK_PUBLISHABLE_KEY` from the environment or local `.env` file. For static hosting, set `clerkPublishableKey` in `config.js` using `config.example.js` as a template. Use the public Clerk publishable key. Keep the Clerk secret key and database credentials on the backend.
 
+For signed-in AI coaching, start the Flask backend and Redis as described in the [coaching API setup](backend/docs/COACHING.md).
+
 Do not commit private API keys or credentials. Values included in browser JavaScript are visible to visitors.
 
 ### Verify the practice interview

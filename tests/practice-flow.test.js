@@ -9,6 +9,52 @@ const readPage = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8
 const homepage = readPage('index.html');
 const interview = readPage('app.html');
 
+test('in-session coaching authenticates through Flask and handles streaming and rate limits', async () => {
+  const events = [];
+  const requests = [];
+  const authEvents = [];
+  const responses = [
+    new Response('data: {"type":"content_block_delta","delta":{"text":"Use a specific example."}}\n\n'),
+    new Response(null, { status: 429, headers: { 'Retry-After': '8' } }),
+    new Response(null, { status: 503 }),
+    Response.json({ sign_in_required: true, error: { code: 'SESSION_ACCESS_DENIED' } }, { status: 401 }),
+  ];
+  const window = { dispatchEvent(event) { authEvents.push(event); } };
+  const start = interview.indexOf('const ClaudeClient =');
+  const end = interview.indexOf('window.ClaudeClient = ClaudeClient;', start);
+  const context = vm.createContext({
+    window, AbortController, CustomEvent, TextDecoder, setTimeout, clearTimeout, console,
+    Bus: { emit(type, feedback) { events.push({ type, ...feedback }); } },
+    async fetch(url, options) {
+      requests.push({ url, ...options });
+      return responses.shift();
+    },
+  });
+  vm.runInContext(readPage('api-client.js'), context);
+  vm.runInContext(interview.slice(start, end) + 'window.ClaudeClient = ClaudeClient;', context);
+  const help = { requestType: 'help', questionText: 'Tell me about a project.', message: 'Built-in tip.' };
+  await window.ClaudeClient.generate(help);
+  assert.equal(requests.length, 0);
+  assert.equal(events.pop().message, 'Built-in tip.');
+
+  window.AdaptIQ_Auth = { session: { async getToken() { return 'clerk-session-token'; } } };
+  await window.ClaudeClient.generate(help);
+  assert.equal(requests[0].url, '/api/v1/coaching');
+  assert.equal(requests[0].headers.Authorization, 'Bearer clerk-session-token');
+  assert.equal(JSON.parse(requests[0].body).questionText, help.questionText);
+  assert.equal(events[0].chunk, 'Use a specific example.');
+  assert.equal(events[1].done, true);
+
+  await window.ClaudeClient.generate(help);
+  assert.match(events[2].message, /coaching limit.*8 seconds/);
+  await window.ClaudeClient.generate(help);
+  assert.match(events[3].message, /temporarily unavailable/);
+  await window.ClaudeClient.generate(help);
+  assert.equal(authEvents[0].type, 'adaptiq:sign-in-required');
+  assert.equal(authEvents[0].detail.code, 'SESSION_ACCESS_DENIED');
+  assert.equal(events[4].message, 'Built-in tip.');
+});
+
 function pageElements() {
   const elements = new Map();
   return {
