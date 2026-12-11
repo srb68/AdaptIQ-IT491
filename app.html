@@ -3503,20 +3503,16 @@ Clarity</div>
     let step = 1;
 
     function showStep(n) {
-      step = Math.max(1, Math.min(TOTAL_STEPS, n));
-      document.querySelectorAll('.setup-step').forEach(el =>
-        el.classList.toggle('active', +el.dataset.step === step));
-      document.querySelectorAll('.setup-prog-step').forEach(el => {
-        el.classList.toggle('active', +el.dataset.step === step);
-        el.classList.toggle('done',   +el.dataset.step < step);
-      });
-      $('setup-prev-step').style.visibility = step === 1 ? 'hidden' : 'visible';
-      $('setup-next-step').style.display    = step === TOTAL_STEPS ? 'none' : '';
-      $('setup-step-error').style.display   = 'none';
-    }
-
+  step = Math.max(1, Math.min(TOTAL_STEPS, n));
+  document.querySelector?.('.setup-progress')?.setAttribute('aria-label', `Step ${step} of ${TOTAL_STEPS}`);
+  if ($('setup-step-label')) $('setup-step-label').textContent = `Step ${step} of ${TOTAL_STEPS}`;
+  const announcement = $('setup-step-announcement');
+  if (announcement) {
+    announcement.textContent = `Step ${step} of ${TOTAL_STEPS}`;
+  }
+  const heading = document.querySelector?.(`.setup-step[data-step="${step}"] h2`);
+  heading?.focus?.();}
     $('setup-next-step').addEventListener('click', () => {
-      // Step 2 requires at least one interview type before continuing
       if (step === 2 && selectedTypes().length === 0) {
         const err = $('setup-step-error');
         err.textContent = 'Select at least one question type.';
