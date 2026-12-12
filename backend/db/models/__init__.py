@@ -9,6 +9,7 @@ from db.models.user import User
 from db.models.user_role_assignment import UserRoleAssignment
 
 from .coach_candidate_assignment import CoachCandidateAssignment
+from .user_practice_preferences import UserPracticePreferences
 
 __all__ = [
     "CoachCandidateAssignment",
@@ -21,4 +22,5 @@ __all__ = [
     "Session",
     "User",
     "UserRoleAssignment",
+    "UserPracticePreferences",
 ]

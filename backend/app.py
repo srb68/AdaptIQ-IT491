@@ -9,6 +9,7 @@ from auth.clerk_session_revoke import (
     revoke_clerk_session,
 )
 from auth.clerk_webhook import clerk_webhook_bp
+from auth.user_practice_preferences import user_practice_preferences_bp
 from auth.permissions import (
     get_user_permissions,
     is_organization_member,
@@ -28,12 +29,13 @@ def create_app():
         resources={
             r"/api/*": {
                 "origins": ["http://localhost:8000"],
-                "methods": ["GET", "POST", "OPTIONS"],
+                "methods": ["GET", "POST", "PATCH", "OPTIONS"],
                 "allow_headers": ["Authorization", "Content-Type"],
             }
         },
     )
     app.register_blueprint(clerk_webhook_bp)
+    app.register_blueprint(user_practice_preferences_bp)
     demo_limiter = TokenBucketLimiter(capacity=5, refill_per_second=0.5)
 
     @app.get("/api/health")
