@@ -2,6 +2,19 @@
 
 Version 1 is proposed for team review. this is based off of research on personal speech pace and local processing.
 
+## Live audio and gaze batches
+
+The following field selection is proposed for Perception and telemetry review. The interview page groups the existing sensor scores into a local `signal:batch` event. Each session uses the same random ID and monotonic time origin as the interview analytics. The event contains `sessionId`, session-relative `startMs` and `endMs`, `partial`, and the two summaries below. Windows are 500 ms, start-inclusive and end-exclusive. A missing stream is `null`. Empty windows produce no event.
+
+| Summary | Fields and aggregation |
+| --- | --- |
+| Gaze | `samples` is the number of gaze updates. `gds` and `osr` are the mean gaze drift score and off-screen ratio. The latest available `x` and `y` are optional and support the technical dashboard’s gaze dot. |
+| Audio | `samples` is the number of audio updates. `ves` is the peak vocal energy spike score. `pvs`, `silr`, and `sr` are the latest pitch variability, silence ratio, and speaking-rate deviation scores. |
+
+Audio retains its existing sampling cadence, so some windows contain only gaze. The batch contains numeric metadata only. Transcript, recordings, landmarks, and per-frame history stay out of the event. The local detector and dashboard consume the summaries. AI coaching remains driven by sustained flags with the existing cooldown, Help requests, and coding results.
+
+On **End Session**, close the window at the button-click time and deliver any pending nonempty window of positive duration once for local scoring. A shortened window has `partial: true`. The detector stops checking for new flags before this final update. On page exit or session replacement, discard the pending window, cancel its timer, and ignore late updates from that session. The batcher retains only one window of running summaries and releases it after delivery or discard.
+
 ## Input
 
 Pass one JSON object per completed answer from the interview controller to the browser analytics module. Use the same shape whether or not transcription or speech measurements are available.
