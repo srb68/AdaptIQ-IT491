@@ -1,8 +1,7 @@
 from sqlalchemy import select
 
 from db.connection import SessionLocal
-from db.models import Role, Permission, RolePermission
-
+from db.models import Permission, Role, RolePermission
 
 ROLE_PERMISSIONS = {
     "candidate": [

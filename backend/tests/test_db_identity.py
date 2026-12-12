@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,7 +9,7 @@ from auth.db_identity import validate_clerk_identity
 
 @pytest.fixture
 def identity_data():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     user = SimpleNamespace(
         id="internal-user-id",
@@ -30,7 +30,7 @@ def identity_data():
 
 
 def test_valid_identity(identity_data):
-    db, user, session = identity_data
+    db, user, _session = identity_data
 
     result = validate_clerk_identity(
         db, "user_clerk123", "sess_clerk123"
@@ -40,7 +40,7 @@ def test_valid_identity(identity_data):
 
 
 def test_disabled_account(identity_data):
-    db, user, session = identity_data
+    db, user, _session = identity_data
     user.is_active = False
 
     result = validate_clerk_identity(
@@ -51,8 +51,8 @@ def test_disabled_account(identity_data):
 
 
 def test_revoked_session(identity_data):
-    db, user, session = identity_data
-    session.revoked_at = datetime.now(timezone.utc)
+    db, _user, session = identity_data
+    session.revoked_at = datetime.now(UTC)
 
     result = validate_clerk_identity(
         db, "user_clerk123", "sess_clerk123"
@@ -62,9 +62,9 @@ def test_revoked_session(identity_data):
 
 
 def test_expired_session(identity_data):
-    db, user, session = identity_data
+    db, _user, session = identity_data
     session.expires_at = (
-        datetime.now(timezone.utc) - timedelta(minutes=1)
+        datetime.now(UTC) - timedelta(minutes=1)
     )
 
     result = validate_clerk_identity(
@@ -75,9 +75,9 @@ def test_expired_session(identity_data):
 
 
 def test_idle_timeout(identity_data):
-    db, user, session = identity_data
+    db, _user, session = identity_data
     session.idle_expires_at = (
-        datetime.now(timezone.utc) - timedelta(minutes=1)
+        datetime.now(UTC) - timedelta(minutes=1)
     )
 
     result = validate_clerk_identity(

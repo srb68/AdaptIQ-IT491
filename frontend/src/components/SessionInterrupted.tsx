@@ -5,9 +5,7 @@ interface SessionInterruptedProps {
   onResume?: () => void;
 }
 
-export function SessionInterrupted({
-  onResume,
-}: SessionInterruptedProps) {
+export function SessionInterrupted(_props: SessionInterruptedProps) {
   const { signIn, status } = useAdaptIQAuth();
   const [message, setMessage] = useState<string | null>(
     null

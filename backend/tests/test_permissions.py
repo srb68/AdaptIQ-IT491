@@ -1,12 +1,15 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
+
 from flask import Flask, g, jsonify
-from unittest.mock import patch
-from auth.permissions import is_record_owner
-from auth.permissions import is_organization_member
-from auth.permissions import require_permission
-from auth.permissions import has_role
-from auth.permissions import has_permission
+
+from auth.permissions import (
+    has_permission,
+    has_role,
+    is_organization_member,
+    is_record_owner,
+    require_permission,
+)
 
 
 def test_user_with_permission():

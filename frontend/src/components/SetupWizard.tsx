@@ -87,6 +87,7 @@ export function SetupWizard({
     );
   }, [answers, step, storageKey]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Move focus to the heading after each step change.
   useEffect(() => {
     headingRef.current?.focus();
   }, [step]);
@@ -161,7 +162,7 @@ export function SetupWizard({
         .setup-wizard input:focus-visible,
         .setup-wizard [tabindex="-1"]:focus-visible { outline: 3px solid #5b8def; outline-offset: 3px; }
       `}</style>
-      <div className="setup-progress" aria-label={`Step ${step} of 4`}>
+      <div className="setup-progress">
         <span>Step {step} of 4</span>
         <span aria-live="polite" aria-atomic="true" className="setup-screen-reader">
           Step {step} of 4

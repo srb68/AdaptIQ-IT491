@@ -1,12 +1,12 @@
-import os
 import json
+import os
+
+from flask import Blueprint, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
+from svix.webhooks import Webhook, WebhookVerificationError
 
 from auth.clerk_sync import ClerkAccountLinkRequired, sync_clerk_user
 from db.connection import SessionLocal
-from flask import Blueprint, jsonify, request
-from svix.webhooks import Webhook, WebhookVerificationError
-
 
 clerk_webhook_bp = Blueprint("clerk_webhook", __name__)
 
@@ -70,9 +70,9 @@ def clerk_webhook():
         event = json.loads(payload)
 
         if not isinstance(event, dict):
-            raise ValueError("Invalid event format")
+            raise TypeError("Invalid event format")
 
-    except (json.JSONDecodeError, ValueError):
+    except (TypeError, ValueError):
         return jsonify({
             "error": {
                 "code": "INVALID_WEBHOOK",

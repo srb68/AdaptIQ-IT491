@@ -3,25 +3,24 @@ import uuid
 from sqlalchemy import select
 
 from auth.permissions import (
+    can_access_candidate_record,
     has_permission,
     has_role,
-    is_organization_member,
     is_assigned_coach,
-    can_access_candidate_record,
+    is_organization_member,
 )
 from db.models import (
-    User,
+    CoachCandidateAssignment,
     Organization,
     OrganizationMembership,
-    Role,
     Permission,
+    Role,
     RolePermission,
+    User,
     UserRoleAssignment,
-    CoachCandidateAssignment,
 )
 
 # Reuse the rollback-based PostgreSQL fixture.
-from test_db_identity_integration import db
 
 
 def setup_test_roles(db):

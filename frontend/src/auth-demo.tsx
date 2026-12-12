@@ -29,12 +29,12 @@ function AuthDemo() {
       {status === "signed-in" ? (
         <>
           <p>User ID: {userId}</p>
-          <button onClick={() => void signOut()}>
+          <button type="button" onClick={() => void signOut()}>
             Sign Out
           </button>
         </>
       ) : (
-        <button onClick={signIn}>
+        <button type="button" onClick={signIn}>
           Sign In
         </button>
       )}
@@ -48,9 +48,10 @@ if (!publishableKey) {
   );
 }
 
-ReactDOM.createRoot(
-  document.getElementById("root")!
-).render(
+const root = document.getElementById("root");
+if (!root) throw new Error("Missing auth demo root element");
+
+ReactDOM.createRoot(root).render(
   <React.StrictMode>
     <ClerkProvider publishableKey={publishableKey}>
       <AuthProvider>

@@ -7,7 +7,7 @@ import { createTokenManager } from "./tokenManager";
 describe("A&P-8 practice continuity", () => {
   it("does not interrupt practice after a successful token refresh", async () => {
     // Simulate an ongoing interview.
-    let currentQuestion = 4;
+    const currentQuestion = 4;
     let sessionSeconds = 120;
     let pauseCount = 0;
 

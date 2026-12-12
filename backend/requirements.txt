@@ -6,3 +6,4 @@ python-dotenv>=1,<2
 SQLAlchemy>=2,<3
 svix
 flask-cors
+alembic>=1.16,<2

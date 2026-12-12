@@ -1,8 +1,8 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 
-from db.models import User, Session
+from db.models import Session, User
 
 
 def validate_clerk_identity(
@@ -41,7 +41,7 @@ def validate_clerk_identity(
     if session is None:
         return None
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # Reject revoked sessions.
     if session.revoked_at is not None:

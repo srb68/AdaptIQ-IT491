@@ -1,4 +1,5 @@
 from sqlalchemy import func, select
+
 from db.models import User
 
 

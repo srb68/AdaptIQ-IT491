@@ -1,7 +1,18 @@
 from types import SimpleNamespace
 from unittest.mock import patch
-from auth.session_sync import SessionAccessDenied
+
+import pytest
+
 from app import create_app
+from auth.session_sync import SessionAccessDenied
+
+
+@pytest.fixture(autouse=True)
+def clerk_test_settings(monkeypatch):
+    monkeypatch.setenv("CLERK_SECRET_KEY", "test-secret")
+    monkeypatch.setenv("CLERK_ISSUER", "https://test-clerk.example")
+    monkeypatch.setenv("CLERK_AUTHORIZED_PARTIES", "https://adaptiq.study")
+    monkeypatch.setenv("CLERK_AUDIENCE", "adaptiq-flask-api")
 
 
 def test_missing_token():
