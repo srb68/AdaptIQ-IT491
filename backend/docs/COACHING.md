@@ -80,4 +80,29 @@ Each claim is processed at most once. If a worker exits after claiming a job, it
 
 ## Run the queue tests
 
-Set `TEST_REDIS_URL` to a test Redis instance and run `python -m pytest tests/test_coaching.py -q` from `backend`. The suite uses Redis for the queue, quota, and circuit breaker, with simulated Clerk identities and Anthropic responses. It covers concurrent admission and claiming, isolation by student and session, capacity, cancellation, expiry, provider failures, and single-probe recovery.
+Start a test Redis instance and run the coaching suite from `backend`.
+
+```powershell
+python -m pip install -r requirements-dev.txt
+$env:TEST_REDIS_URL = 'redis://127.0.0.1:6379/0'
+python -m pytest tests/test_coaching.py -q
+```
+
+Use `-k simultaneous_students` to run the three concurrent coaching tests. The tests use isolated Redis keys, mocked Clerk identities, and mocked Anthropic responses. The pull request backend checks supply a Redis service.
+
+Run the telemetry and practice-flow tests with Node.js 24 from the repository root.
+
+```powershell
+node --test tests/telemetry-batches.test.js tests/practice-flow.test.js
+```
+
+### Simultaneous practice results
+
+A local run passed all 17 coaching tests against Redis 7 and all 23 telemetry and practice-flow tests. The three concurrent coaching tests also passed five consecutive runs. They simulate eight students across two Flask app instances, with two background worker threads in the queue capacity scenario.
+
+| Safeguard | Observed result |
+| --- | --- |
+| Student rate limit | Nine simultaneous submissions came from eight students. One student exceeded a two-request quota across sign-in sessions and received `429` with a `Retry-After` consistent with the quota window. The other seven students were admitted. |
+| Background work, duplicates, and capacity | Two students polled for pending feedback while both worker slots were occupied. Their duplicate submissions reused the same jobs, and six new submissions received `503 COACHING_QUEUE_FULL`. Each completed result contained only its owner's coaching context. A rejected student could submit again once capacity returned. |
+| AI fallback and recovery | A simulated slow response and upstream error opened the shared breaker. Seven initial jobs returned `502`, and eight new submissions received the same fallback while paused. A successful probe after simulated pause expiry let the remaining seven requests complete. |
+| Telemetry isolation | Eight interviews received interleaved audio and gaze samples. Each published a separate 500 ms batch with its own session ID and summary values. |
