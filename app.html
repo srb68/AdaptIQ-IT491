@@ -3372,13 +3372,14 @@ Clarity</div>
 
       <div class="setup-wizard">
         <!-- Progress indicator -->
-        <div class="setup-progress">
+        <div class="setup-progress" role="group" aria-label="Step 1 of 3">
           <div class="setup-prog-step active" data-step="1"><span class="num">1</span><span class="lbl">Job Details</span></div>
           <div class="setup-prog-line"></div>
           <div class="setup-prog-step" data-step="2"><span class="num">2</span><span class="lbl">Interview Type</span></div>
           <div class="setup-prog-line"></div>
           <div class="setup-prog-step" data-step="3"><span class="num">3</span><span class="lbl">Customize</span></div>
         </div>
+        <p id="setup-step-announcement" role="status" aria-live="polite" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">Step 1 of 3</p>
 
         <!-- STEP 1: JOB DETAILS -->
         <div class="setup-step active" data-step="1">
@@ -3443,6 +3444,7 @@ Clarity</div>
         <div class="setup-nav">
           <button class="setup-nav-btn" id="setup-prev-step" type="button" style="visibility:hidden">← Back</button>
           <div class="setup-error" id="setup-step-error" style="margin-top:0"></div>
+          <button class="setup-nav-btn" id="setup-skip-step" type="button">Skip this step</button>
           <button class="setup-nav-btn primary" id="setup-next-step" type="button">Continue →</button>
         </div>
       </div>
@@ -3500,18 +3502,39 @@ Clarity</div>
 
     // ── Wizard step navigation ──
     const TOTAL_STEPS = 3;
+    const STEP_IDS = ['job_details', 'interview_type', 'customize'];
     let step = 1;
+    let customizeSkipped = false;
 
     function showStep(n) {
-  step = Math.max(1, Math.min(TOTAL_STEPS, n));
-  document.querySelector?.('.setup-progress')?.setAttribute('aria-label', `Step ${step} of ${TOTAL_STEPS}`);
-  if ($('setup-step-label')) $('setup-step-label').textContent = `Step ${step} of ${TOTAL_STEPS}`;
-  const announcement = $('setup-step-announcement');
-  if (announcement) {
-    announcement.textContent = `Step ${step} of ${TOTAL_STEPS}`;
-  }
-  const heading = document.querySelector?.(`.setup-step[data-step="${step}"] h2`);
-  heading?.focus?.();}
+      step = Math.max(1, Math.min(TOTAL_STEPS, n));
+      document.querySelector?.('.setup-progress')?.setAttribute('aria-label', `Step ${step} of ${TOTAL_STEPS}`);
+      const announcement = $('setup-step-announcement');
+      if (announcement) announcement.textContent = `Step ${step} of ${TOTAL_STEPS}`;
+      document.querySelectorAll('.setup-step').forEach(panel => {
+        const active = Number(panel.dataset.step) === step;
+        panel.classList.toggle('active', active);
+        panel.setAttribute('aria-hidden', String(!active));
+      });
+      document.querySelectorAll('.setup-prog-step').forEach(indicator => {
+        const index = Number(indicator.dataset.step);
+        indicator.classList.toggle('active', index === step);
+        indicator.classList.toggle('done', index < step);
+        if (index === step) indicator.setAttribute('aria-current', 'step');
+        else indicator.removeAttribute('aria-current');
+      });
+      $('setup-prev-step').style.visibility = step === 1 ? 'hidden' : 'visible';
+      const heading = document.querySelector?.(`.setup-step[data-step="${step}"] h2`);
+      heading?.focus?.();
+      $('setup-next-step').style.display = step === TOTAL_STEPS ? 'none' : '';
+    }
+    window.AdaptIQ_SetupWizard = {
+      showStep,
+      resumeAfter(stepId) {
+        const completed = STEP_IDS.indexOf(stepId);
+        if (completed >= 0) showStep(Math.min(TOTAL_STEPS, completed + 2));
+      },
+    };
     $('setup-next-step').addEventListener('click', () => {
       if (step === 2 && selectedTypes().length === 0) {
         const err = $('setup-step-error');
@@ -3519,9 +3542,22 @@ Clarity</div>
         err.style.display = 'block';
         return;
       }
+      window.AdaptIQ_OnboardingActivity?.recordStep('completed', STEP_IDS[step - 1]);
       showStep(step + 1);
     });
     $('setup-prev-step').addEventListener('click', () => showStep(step - 1));
+    $('setup-skip-step').addEventListener('click', () => {
+      window.AdaptIQ_OnboardingActivity?.recordStep('skipped', STEP_IDS[step - 1]);
+      if (step < TOTAL_STEPS) {
+        showStep(step + 1);
+        return;
+      }
+      customizeSkipped = true;
+      $('setup-skip-step').disabled = true;
+      const types = selectedTypes();
+      generated = fallbackGenerate(types.length ? types : ['Background', 'Behavioral', 'Closing'], '', '');
+      renderQuestions(generated);
+    });
 
     // Arriving from screen 1: show the picked struggles, restart wizard,
     // prefill the job description from the landing page if one was pasted there
@@ -3540,6 +3576,11 @@ Clarity</div>
       $('setup-start-btn').classList.remove('visible');
       $('setup-generate-btn').textContent = 'Generate Questions';
       showStep(1);
+      void window.AdaptIQ_OnboardingActivity?.start().then(progress => {
+        if (progress?.onboarding_status === 'in_progress' && progress.last_completed_step) {
+          window.AdaptIQ_SetupWizard?.resumeAfter(progress.last_completed_step);
+        }
+      });
     });
 
     $('setup-back-btn').addEventListener('click', () => window.AdaptIQ_UI.showScreen('profile'));
@@ -3683,6 +3724,10 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
       const startBtn = $('setup-start-btn');
       if (!generated.length || startBtn?.disabled) return;
       if (startBtn) startBtn.disabled = true;
+      if (!customizeSkipped) {
+        window.AdaptIQ_OnboardingActivity?.recordStep('completed', STEP_IDS[2]);
+      }
+      window.AdaptIQ_OnboardingActivity?.complete();
       window.QuestionManager?.setQuestions(generated);
       if (window.AdaptIQ_Walkthrough) {
         window.AdaptIQ_Walkthrough.startForPractice();
@@ -6320,6 +6365,7 @@ return {
   </script>
   <script src="auth.js"></script>
   <script src="api-client.js"></script>
+  <script src="onboarding-activity.js"></script>
   <script src="practice-auth-guard.js"></script>
 </body>
 </html>

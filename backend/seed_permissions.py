@@ -10,10 +10,12 @@ ROLE_PERMISSIONS = {
     ],
     "coach": [
         "candidate:review",
+        "onboarding:activity:view",
     ],
     "organization_admin": [
         "organization:manage",
         "candidate:review",
+        "onboarding:activity:view",
     ],
 }
 

@@ -9,11 +9,14 @@ from db.models.user import User
 from db.models.user_role_assignment import UserRoleAssignment
 
 from .coach_candidate_assignment import CoachCandidateAssignment
+from .onboarding_activity import OnboardingEvent, OnboardingState
 
 __all__ = [
     "CoachCandidateAssignment",
     "Organization",
     "OrganizationMembership",
+    "OnboardingEvent",
+    "OnboardingState",
     "Permission",
     "RefreshToken",
     "Role",
