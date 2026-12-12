@@ -124,14 +124,148 @@ test('the interview studio has an accessible, reopenable first-practice walkthro
   assert.match(interview, /window\.AdaptIQ_UI\.startSession\(\)/);
 });
 
+test('live setup fields, question types, and step changes are keyboard and screen-reader accessible', () => {
+  for (const [id, label] of [
+    ['setup-role', 'Target role'],
+    ['setup-company', 'Company'],
+    ['setup-jd', 'Job description (optional)'],
+    ['setup-notes', 'Additional practice notes (optional)'],
+  ]) {
+    const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(interview, new RegExp(`<label class="setup-screen-reader" for="${id}">${escapedLabel}</label>`));
+  }
+  assert.doesNotMatch(interview, /\.setup-type-chip input\s*\{\s*display:\s*none/);
+  assert.match(interview, /\.setup-type-chip:focus-within/);
+  assert.match(interview, /id="setup-step-announcement"[^>]*role="status"[^>]*aria-live="polite"/);
+  assert.match(interview, /panel\.classList\.toggle\('active', Number\(panel\.dataset\.step\) === step\)/);
+  assert.match(interview, /id="setup-step-error"[^>]*role="alert"/);
+});
+
+test('interrupted setup drafts restore answers, question choices, and the current step', () => {
+  assert.match(interview, /sessionStorage\.setItem\(DRAFT_KEY/);
+  assert.match(interview, /sessionStorage\.getItem\(DRAFT_KEY/);
+  assert.match(interview, /step = Math\.max\(1, Math\.min\(TOTAL_STEPS, Number\(draft\.step\) \|\| 1\)\)/);
+  assert.match(interview, /sessionStorage\.removeItem\(DRAFT_KEY\)/);
+});
+
+test('an interrupted setup restores entered role, selected types, and step in the same tab', () => {
+  const bank = interview.indexOf('const FALLBACK_BANK');
+  const begin = interview.lastIndexOf('<script>', bank) + '<script>'.length;
+  const source = interview.slice(begin, interview.indexOf('</script>', bank));
+  const stored = new Map();
+  const storage = {
+    getItem: key => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+    removeItem: key => stored.delete(key),
+  };
+
+  function loadTab() {
+    const document = pageElements();
+    const panelNodes = [1, 2, 3].map(step => ({
+      dataset: { step }, active: false,
+      classList: { toggle(name, value) { if (name === 'active') this.active = value; } },
+    }));
+    const progressNodes = [1, 2, 3].map(step => ({
+      dataset: { step }, active: false,
+      classList: { toggle(name, value) { if (name === 'active') this.active = value; } },
+      setAttribute() {}, removeAttribute() {},
+    }));
+    const options = ['Background', 'Behavioral', 'Technical'].map(value => ({
+      value, checked: false, listeners: {},
+      addEventListener(type, callback) { this.listeners[type] = callback; },
+    }));
+    const append = [];
+    document.querySelectorAll = selector => {
+      if (selector === '.setup-step') return panelNodes;
+      if (selector === '.setup-prog-step') return progressNodes;
+      if (selector === '.setup-type-chip input') return options;
+      if (selector === '.setup-type-chip input:checked') return options.filter(option => option.checked);
+      return [];
+    };
+    document.querySelector = () => ({ focus() {} });
+    document.createElement = () => ({
+      style: {},
+      querySelector: () => ({}),
+    });
+    document.getElementById('setup-questions').appendChild = item => append.push(item);
+    vm.runInNewContext(source, {
+      document,
+      sessionStorage: storage,
+      window: {
+        AdaptIQ_UI: { showScreen() {}, startSession() {} },
+        QuestionManager: { setQuestions() {} },
+      },
+    });
+    return { document, panelNodes, progressNodes, options };
+  }
+
+  const first = loadTab();
+  first.document.getElementById('setup-role').value = 'Data analyst';
+  first.document.getElementById('setup-role').listeners.input();
+  first.options.find(option => option.value === 'Technical').checked = true;
+  first.options.find(option => option.value === 'Technical').listeners.change();
+  first.document.getElementById('weakness-continue-btn').listeners.click();
+  first.document.getElementById('setup-next-step').listeners.click();
+
+  const resumed = loadTab();
+  resumed.document.getElementById('weakness-continue-btn').listeners.click();
+  assert.equal(resumed.document.getElementById('setup-role').value, 'Data analyst');
+  assert.equal(resumed.options.find(option => option.value === 'Technical').checked, true);
+  assert.equal(resumed.panelNodes[1].classList.active, true);
+  assert.equal(resumed.document.getElementById('setup-step-announcement').textContent, 'Step 2 of 3');
+});
+
+test('setup rejects an empty question-type selection with an announced error', () => {
+  const bank = interview.indexOf('const FALLBACK_BANK');
+  const begin = interview.lastIndexOf('<script>', bank) + '<script>'.length;
+  const document = pageElements();
+  document.querySelectorAll = () => [];
+  document.querySelector = () => ({ focus() {} });
+  const stored = new Map();
+  vm.runInNewContext(interview.slice(begin, interview.indexOf('</script>', bank)), {
+    document,
+    sessionStorage: {
+      getItem: key => stored.get(key) ?? null,
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: key => stored.delete(key),
+    },
+    window: { AdaptIQ_UI: { showScreen() {}, startSession() {} } },
+  });
+
+  document.getElementById('weakness-continue-btn').listeners.click();
+  document.getElementById('setup-next-step').listeners.click();
+  document.getElementById('setup-next-step').listeners.click();
+
+  const error = document.getElementById('setup-step-error');
+  assert.equal(error.textContent, 'Select at least one question type.');
+  assert.equal(error.style.display, 'block');
+  assert.match(interview, /id="setup-step-error"[^>]*role="alert"/);
+});
+
 test('the guest setup generates built-in questions and starts the dashboard without an API key', async () => {
   const bank = interview.indexOf('const FALLBACK_BANK');
   assert.notEqual(bank, -1);
   const begin = interview.lastIndexOf('<script>', bank) + '<script>'.length;
   const document = pageElements();
-  document.querySelectorAll = selector => selector === '.setup-type-chip input:checked'
-    ? [{ value: 'Behavioral' }]
-    : [];
+  const stepNodes = [1, 2, 3].map(step => ({
+    dataset: { step },
+    classList: { toggle() {} },
+    setAttribute() {},
+    removeAttribute() {},
+  }));
+  document.querySelectorAll = selector => {
+    if (selector === '.setup-type-chip input:checked') return [{ value: 'Behavioral' }];
+    if (selector === '.setup-step') return stepNodes;
+    if (selector === '.setup-prog-step') return stepNodes;
+    return [];
+  };
+  document.querySelector = () => ({ focus() {} });
+  const sessionValues = new Map();
+  const sessionStorage = {
+    getItem: key => sessionValues.get(key) ?? null,
+    setItem: (key, value) => sessionValues.set(key, value),
+    removeItem: key => sessionValues.delete(key),
+  };
   document.createElement = () => ({
     style: {},
     querySelector: () => ({}),
@@ -142,6 +276,7 @@ test('the guest setup generates built-in questions and starts the dashboard with
   const actions = [];
   vm.runInNewContext(interview.slice(begin, interview.indexOf('</script>', bank)), {
     document,
+    sessionStorage,
     window: {
       AdaptIQ_UI: {
         showScreen: screen => actions.push(screen),
