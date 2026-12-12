@@ -497,7 +497,6 @@ state.sessionTimerInterval = setInterval(() => {
       document.getElementById('btn-signals')?.classList.remove('active');
 
       state.coachBuffer = '';
-      updateCoachPanel('Thinking…', true);
 
       Bus.emit('help:requested', { questionText, questionIndex: state.questionIndex });
     });

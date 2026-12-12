@@ -13,6 +13,9 @@ Set up Clerk and PostgreSQL using [the Clerk setup guide](../../CLERK_SETUP.md).
 | `COACHING_RATE_LIMIT_WINDOW_SECONDS` | Positive integer. Defaults to 60 seconds. |
 | `COACHING_QUEUE_LIMIT` | Maximum total waiting and claimed requests across students. Defaults to 50. |
 | `COACHING_JOB_TTL_SECONDS` | How long each job and its feedback stay useful after admission. Defaults to 45 seconds. |
+| `COACHING_CIRCUIT_FAILURE_THRESHOLD` | Consecutive failed or slow provider calls that trigger a pause. Defaults to 3. |
+| `COACHING_CIRCUIT_PAUSE_SECONDS` | How long to pause new provider calls. Defaults to 30 seconds. |
+| `COACHING_CIRCUIT_SLOW_RESPONSE_MS` | Provider calls at or above this duration count as slow. Defaults to 5000 milliseconds. |
 | `ANTHROPIC_API_KEY` | Server-side key used by the worker. Flask checks that the key is configured before admitting a job. |
 
 Start Redis, then run these commands in separate terminals from `backend`.
@@ -55,9 +58,17 @@ Queue and provider failures return `status: "unavailable"` with the error respon
 | Queue full | `503 COACHING_QUEUE_FULL` with `Retry-After`. The job was declined and the student's quota was preserved. |
 | Redis unavailable | `503 COACHING_QUEUE_UNAVAILABLE`. Flask cannot admit or retrieve jobs while Redis is unavailable. |
 | Redis URL or worker key missing at submission | `503 COACHING_NOT_CONFIGURED`. |
-| Provider request failed | `502 COACHING_PROVIDER_UNAVAILABLE`. The worker treats this as terminal. |
+| Provider request failed or provider calls are paused | `502 COACHING_PROVIDER_UNAVAILABLE` with “Coaching feedback is temporarily unavailable.” Treat this as terminal and keep practicing. |
 | Feedback expired or was cancelled | `410 COACHING_REQUEST_EXPIRED`. Stop polling. |
 | Job missing or owned by another student, Clerk session, or interview | `404 COACHING_REQUEST_NOT_FOUND`. |
+
+## AI service recovery
+
+Flask and the worker share the circuit breaker for Anthropic in Redis. The worker counts timeouts, provider errors, invalid responses, and slow responses as consecutive failures in completion order. A healthy response clears the count. A slow response can still supply feedback if its job is current.
+
+Once the threshold is reached, new submissions get the unavailable response before they spend any quota. Jobs already queued get that response through polling if a worker claims them during the pause. Previously completed results are still available until their usual expiration.
+
+The first job claimed after the pause tests recovery. Other calls stay paused during its 60-second lease. A healthy probe resumes normal calls. A failed or slow probe starts another pause. If the lease expires before the worker records an outcome, the next job can test recovery. Start Flask and all workers with the same positive integer circuit settings and Redis connection.
 
 ## Capacity and freshness
 
@@ -69,4 +80,4 @@ Each claim is processed at most once. If a worker exits after claiming a job, it
 
 ## Run the queue tests
 
-Set `TEST_REDIS_URL` to a test Redis instance and run `python -m pytest tests/test_coaching.py -q` from `backend`. The suite uses Redis for the queue and quota, with simulated Clerk identities and Anthropic responses. It covers concurrent admission and claiming, isolation by student and session, capacity, cancellation, expiry, and worker failures.
+Set `TEST_REDIS_URL` to a test Redis instance and run `python -m pytest tests/test_coaching.py -q` from `backend`. The suite uses Redis for the queue, quota, and circuit breaker, with simulated Clerk identities and Anthropic responses. It covers concurrent admission and claiming, isolation by student and session, capacity, cancellation, expiry, provider failures, and single-probe recovery.
