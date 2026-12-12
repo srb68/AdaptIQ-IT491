@@ -41,7 +41,13 @@ Send JSON to `POST /api/v1/coaching` with two UUIDs. Generate `interviewSessionI
 
 `help` uses `questionText`. `intervention` uses `flagType` and an optional `ces` score. `sandbox_feedback` uses `sandboxResult` with `passed` and `total` plus optional `timeComplexity` and `spaceComplexity`. All types accept `profileId` and `weaknesses`. Help and intervention requests can also include a bounded `transcript` and `resumeExcerpt`. The body limit is 16 KiB.
 
-For `202`, the response body has `status: "pending"`, `interviewSessionId`, `requestId`, and `expiresInMs`. Poll the relative path in `Location` using an authenticated `GET` after the number of seconds in `Retry-After`. The path is `/api/v1/coaching/{interviewSessionId}/{requestId}`. The job can be waiting or claimed while the status is pending. A completed job returns `200` with `status: "completed"`, both IDs, and `text`. An identical retry of the original POST returns the same job's status or outcome. Reusing an ID with different coaching context returns `409` with `COACHING_REQUEST_CONFLICT`.
+For `202`, the response body has `status: "pending"`, `interviewSessionId`, `requestId`, `expiresInMs`, and `message`. Poll the relative path in `Location` using an authenticated `GET` after the number of seconds in `Retry-After`. The first poll is due in one second, with later pending replies allowing up to two seconds. The path is `/api/v1/coaching/{interviewSessionId}/{requestId}`. The job can be waiting or claimed while the status is pending. A completed job returns `200` with `status: "completed"`, both IDs, and `text`. An identical retry of the original POST returns the same job's status or outcome. Reusing an ID with different coaching context returns `409` with `COACHING_REQUEST_CONFLICT`.
+
+## Student waiting limit
+
+If feedback is still outstanding 1.5 seconds after a coaching request starts, the interview displays “Feedback is taking a little longer. You can keep practicing.” The timer covers authentication, submission, and polling. Flask acknowledges an accepted job immediately with `202`, and the worker continues in the background. Feedback appears when it is ready for the current question. A question change, interview end, or the job's original expiration can end that work as described below.
+
+Queue and provider failures return `status: "unavailable"` with the error response. Flask records the request method, HTTP status, outcome, and duration in milliseconds at INFO level, with server failures at WARNING. The worker records the outcome and duration of each claimed job. These timing records contain only operational fields.
 
 | Outcome | HTTP response |
 | --- | --- |
