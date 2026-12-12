@@ -1,10 +1,10 @@
 from sqlalchemy import select
 
-from auth.session_revoke import (
-    disable_user_and_revoke_sessions,
-)
 from auth.clerk_session_revoke import (
     revoke_all_clerk_sessions,
+)
+from auth.session_revoke import (
+    disable_user_and_revoke_sessions,
 )
 from db.connection import SessionLocal
 from db.models import User

@@ -1,20 +1,19 @@
-from sqlalchemy import select
 from functools import wraps
 from uuid import UUID
 
-from flask import g, request
+from flask import g
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from auth.clerk_auth import auth_error
 from db.connection import SessionLocal
-
 from db.models import (
+    CoachCandidateAssignment,
     OrganizationMembership,
-    UserRoleAssignment,
-    RolePermission,
     Permission,
     Role,
-    CoachCandidateAssignment
+    RolePermission,
+    UserRoleAssignment,
 )
 
 
@@ -325,16 +324,10 @@ def can_access_candidate_record(
         return True
 
     # Coaches need an explicit assignment.
-    if has_role(db, user_id, organization_id, "coach"):
-        if is_assigned_coach(
-            db, user_id, candidate_id, organization_id
-        ):
-            return True
-
-    # Organization admins are confined to their organization.
-    if has_role(
-        db, user_id, organization_id, "organization_admin"
+    if has_role(db, user_id, organization_id, "coach") and is_assigned_coach(
+        db, user_id, candidate_id, organization_id
     ):
         return True
 
-    return False
+    # Organization admins are confined to their organization.
+    return bool(has_role(db, user_id, organization_id, "organization_admin"))

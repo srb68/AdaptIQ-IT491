@@ -2403,6 +2403,101 @@
     }
     .settings-modal-close:hover { color: var(--text-primary); }
 
+    /* Interview studio walkthrough */
+    .walkthrough-modal {
+      position: fixed; inset: 0; z-index: 800;
+      display: flex; align-items: center; justify-content: center;
+      padding: 20px;
+    }
+    .walkthrough-modal.hidden { display: none; }
+    .walkthrough-backdrop {
+      position: absolute; inset: 0;
+      background: rgba(0,0,0,0.68);
+    }
+    .walkthrough-panel {
+      position: relative;
+      width: min(620px, 94vw);
+      max-height: 88vh;
+      overflow-y: auto;
+      background: var(--bg-card);
+      border: 1px solid var(--border-bright);
+      border-radius: var(--radius-lg);
+      box-shadow: 0 20px 64px rgba(0,0,0,0.58);
+      padding: 24px;
+    }
+    .walkthrough-header {
+      display: flex; align-items: flex-start;
+      justify-content: space-between; gap: 16px;
+    }
+    .walkthrough-kicker {
+      color: var(--text-muted); font-size: 12px;
+      text-transform: uppercase; letter-spacing: 0.08em;
+    }
+    .walkthrough-title {
+      margin-top: 6px; font-size: 24px; line-height: 1.2;
+      color: var(--text-primary);
+    }
+    .walkthrough-content {
+      margin-top: 20px; min-height: 190px;
+    }
+    .walkthrough-description {
+      color: var(--text-secondary); line-height: 1.55;
+      margin: 8px 0 18px;
+    }
+    .walkthrough-list {
+      display: grid; gap: 10px; margin: 0; padding: 0;
+      list-style: none;
+    }
+    .walkthrough-list li {
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      line-height: 1.45;
+    }
+    .walkthrough-step-status {
+      font-size: 0.85rem;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+    .walkthrough-progress {
+      display: flex; gap: 7px; margin-top: 18px;
+      min-height: 6px;
+    }
+    .walkthrough-progress span {
+      width: 44px; height: 6px; border-radius: 999px;
+      background: var(--border-bright);
+    }
+    .walkthrough-progress span.active { background: var(--cyan); }
+    .walkthrough-actions {
+      display: flex; align-items: center;
+      justify-content: space-between; gap: 12px;
+      margin-top: 22px; flex-wrap: wrap;
+    }
+    .walkthrough-actions-right { display: flex; gap: 8px; }
+    .walkthrough-btn {
+      min-height: 42px; border-radius: 8px;
+      padding: 9px 14px; font-family: inherit; font-weight: 600;
+      cursor: pointer;
+    }
+    .walkthrough-btn-primary {
+      border: 1px solid var(--cyan);
+      background: var(--cyan); color: #071018;
+    }
+    .walkthrough-btn-secondary {
+      border: 1px solid var(--border-bright);
+      background: transparent; color: var(--text-primary);
+    }
+    .walkthrough-btn-link {
+      border: none; background: transparent;
+      color: var(--text-muted); text-decoration: underline;
+    }
+    .walkthrough-btn:focus-visible,
+    .walkthrough-panel button:focus-visible {
+      outline: 3px solid var(--cyan); outline-offset: 3px;
+    }
+
     .settings-row {
       display: flex; align-items: center; justify-content: space-between;
       gap: 16px;
@@ -2918,6 +3013,10 @@ Clarity</div>
           }
           document.getElementById('open-settings-btn')?.addEventListener('click', openSettingsModal);
           document.getElementById('open-settings-btn-session')?.addEventListener('click', openSettingsModal);
+          document.getElementById('open-walkthrough-btn')?.addEventListener('click', () => {
+            closeSettingsModal();
+            window.AdaptIQ_Walkthrough?.open({ fromSettings: true });
+          });
           document.getElementById('settings-modal-close')?.addEventListener('click', closeSettingsModal);
           document.getElementById('settings-modal-backdrop')?.addEventListener('click', closeSettingsModal);
           document.addEventListener('keydown', (e) => {
@@ -3404,20 +3503,16 @@ Clarity</div>
     let step = 1;
 
     function showStep(n) {
-      step = Math.max(1, Math.min(TOTAL_STEPS, n));
-      document.querySelectorAll('.setup-step').forEach(el =>
-        el.classList.toggle('active', +el.dataset.step === step));
-      document.querySelectorAll('.setup-prog-step').forEach(el => {
-        el.classList.toggle('active', +el.dataset.step === step);
-        el.classList.toggle('done',   +el.dataset.step < step);
-      });
-      $('setup-prev-step').style.visibility = step === 1 ? 'hidden' : 'visible';
-      $('setup-next-step').style.display    = step === TOTAL_STEPS ? 'none' : '';
-      $('setup-step-error').style.display   = 'none';
-    }
-
+  step = Math.max(1, Math.min(TOTAL_STEPS, n));
+  document.querySelector?.('.setup-progress')?.setAttribute('aria-label', `Step ${step} of ${TOTAL_STEPS}`);
+  if ($('setup-step-label')) $('setup-step-label').textContent = `Step ${step} of ${TOTAL_STEPS}`;
+  const announcement = $('setup-step-announcement');
+  if (announcement) {
+    announcement.textContent = `Step ${step} of ${TOTAL_STEPS}`;
+  }
+  const heading = document.querySelector?.(`.setup-step[data-step="${step}"] h2`);
+  heading?.focus?.();}
     $('setup-next-step').addEventListener('click', () => {
-      // Step 2 requires at least one interview type before continuing
       if (step === 2 && selectedTypes().length === 0) {
         const err = $('setup-step-error');
         err.textContent = 'Select at least one question type.';
@@ -3585,12 +3680,214 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
     });
 
     $('setup-start-btn').addEventListener('click', () => {
-      if (!generated.length || $('setup-start-btn').disabled) return;
-      $('setup-start-btn').disabled = true;
+      const startBtn = $('setup-start-btn');
+      if (!generated.length || startBtn?.disabled) return;
+      if (startBtn) startBtn.disabled = true;
       window.QuestionManager?.setQuestions(generated);
-      window.AdaptIQ_UI.showScreen('dashboard');
-      window.AdaptIQ_UI.startSession();
+      if (window.AdaptIQ_Walkthrough) {
+        window.AdaptIQ_Walkthrough.startForPractice();
+      } else {
+        window.AdaptIQ_UI.showScreen('dashboard');
+        window.AdaptIQ_UI.startSession();
+      }
     });
+  })();
+  </script>
+
+  <script>
+  // ?? Interview studio walkthrough ??
+  (() => {
+    const STORAGE_KEY = 'adaptiq-studio-walkthrough-complete';
+    const steps = [
+      {
+        title: 'Move through the questions',
+        description: 'Use the question bar to answer at your own pace.',
+        items: [
+          'Choose Next or Previous to move between questions.',
+          'Use the microphone and camera buttons below to control each device.',
+          'Use End Session when you are ready to finish.',
+        ],
+      },
+      {
+        title: 'Choose the feedback you want',
+        description: 'Open a feedback panel while you practice.',
+        items: [
+          'Coach gives short prompts and tips.',
+          'Scores summarizes eye contact, head stability, voice, and clarity.',
+          'Signals shows live gaze, calm, and voice measurements.',
+          'Help gives a tip for the question currently on screen.',
+        ],
+      },
+      {
+        title: 'Follow pacing prompts',
+        description: 'AdaptIQ notices delivery cues and may suggest a steadier pace.',
+        items: [
+          'If prompted, slow down and pause between ideas.',
+          'Take a breath before starting a new answer.',
+          'Review speaking pace and pauses again after the session.',
+        ],
+      },
+    ];
+
+    function initWalkthrough() {
+      const modal = document.getElementById('walkthrough-modal');
+      const title = document.getElementById('walkthrough-title');
+      const description = document.getElementById('walkthrough-description');
+      const list = document.getElementById('walkthrough-list');
+      const progress = document.getElementById('walkthrough-progress');
+      const stepStatus = document.getElementById('walkthrough-step-status');
+      const backBtn = document.getElementById('walkthrough-back-btn');
+      const nextBtn = document.getElementById('walkthrough-next-btn');
+      const exitBtn = document.getElementById('walkthrough-exit-btn');
+      const skipBtn = document.getElementById('walkthrough-skip-btn');
+      const backdrop = document.getElementById('walkthrough-backdrop');
+
+      if (!modal || !title || !description || !list || !progress || !backBtn || !nextBtn) return;
+
+      let stepIndex = 0;
+      let options = { fromSettings: false };
+      let previousFocus = null;
+
+      function isComplete() {
+        try { return localStorage.getItem(STORAGE_KEY) === 'true'; }
+        catch (e) { return false; }
+      }
+
+      function markComplete() {
+        try { localStorage.setItem(STORAGE_KEY, 'true'); }
+        catch (e) {}
+      }
+
+      function isVisible(element) {
+        return !!(element && typeof element.focus === 'function' && element.getClientRects().length > 0);
+      }
+
+      function render() {
+        const step = steps[stepIndex];
+        title.textContent = step.title;
+        description.textContent = step.description;
+        list.replaceChildren();
+        step.items.forEach(text => {
+          const item = document.createElement('li');
+          item.textContent = text;
+          list.appendChild(item);
+        });
+        if (stepStatus) {
+          stepStatus.textContent = `Step ${stepIndex + 1} of ${steps.length}`;
+        }
+        progress.replaceChildren();
+        steps.forEach((_, index) => {
+          const dot = document.createElement('span');
+          if (index === stepIndex) dot.className = 'active';
+          progress.appendChild(dot);
+        });
+        backBtn.disabled = stepIndex === 0;
+        nextBtn.textContent = stepIndex === steps.length - 1
+          ? (options.fromSettings ? 'Done' : 'Start practice')
+          : 'Next';
+        title.focus();
+      }
+
+      function open(openOptions = {}) {
+        options = { fromSettings: !!openOptions.fromSettings };
+        previousFocus = document.activeElement;
+        stepIndex = 0;
+        modal.classList.remove('hidden');
+        render();
+      }
+
+      function close() {
+        modal.classList.add('hidden');
+        if (isVisible(previousFocus)) {
+          previousFocus.focus();
+        } else if (options.fromSettings) {
+          const settingsBtn = ['open-settings-btn-session', 'open-settings-btn']
+            .map(id => document.getElementById(id))
+            .find(isVisible);
+          settingsBtn?.focus();
+        }
+      }
+
+      function beginPractice() {
+        close();
+        if (!options.fromSettings && window.AdaptIQ_UI) {
+          window.AdaptIQ_UI.showScreen('dashboard');
+          window.AdaptIQ_UI.startSession();
+        }
+      }
+
+      function exitWalkthrough() {
+        close();
+      }
+
+      backBtn.addEventListener('click', () => {
+        if (stepIndex > 0) {
+          stepIndex--;
+          render();
+        }
+      });
+
+      nextBtn.addEventListener('click', () => {
+        if (stepIndex < steps.length - 1) {
+          stepIndex++;
+          render();
+        } else {
+          markComplete();
+          beginPractice();
+        }
+      });
+
+      exitBtn?.addEventListener('click', exitWalkthrough);
+      skipBtn?.addEventListener('click', () => {
+        markComplete();
+        beginPractice();
+      });
+      backdrop?.addEventListener('click', exitWalkthrough);
+
+      document.addEventListener('keydown', event => {
+        if (modal.classList.contains('hidden')) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          exitWalkthrough();
+          return;
+        }
+        if (event.key !== 'Tab') return;
+        const focusable = [...modal.querySelectorAll('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')]
+          .filter(element => !element.hidden);
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (event.shiftKey && (document.activeElement === title || !modal.contains(document.activeElement))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+          event.preventDefault();
+          first.focus();
+        }
+      });
+
+      window.AdaptIQ_Walkthrough = {
+        open,
+        isComplete,
+        startForPractice() {
+          if (isComplete()) {
+            window.AdaptIQ_UI?.showScreen('dashboard');
+            window.AdaptIQ_UI?.startSession();
+          } else {
+            open({ fromSettings: false });
+          }
+        },
+      };
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initWalkthrough);
+    } else {
+      initWalkthrough();
+    }
   })();
   </script>
 
@@ -3910,6 +4207,39 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
   <!-- Gaze dot (technical mode only) -->
   <div id="gaze-dot"></div>
 
+  <div id="walkthrough-modal" class="walkthrough-modal hidden"
+       role="dialog" aria-modal="true" aria-labelledby="walkthrough-title"
+       aria-describedby="walkthrough-description">
+    <div class="walkthrough-backdrop" id="walkthrough-backdrop"></div>
+    <div class="walkthrough-panel" role="document">
+      <div class="walkthrough-header">
+        <div>
+          <div class="walkthrough-kicker">Interview studio walkthrough</div>
+          <h2 class="walkthrough-title" id="walkthrough-title" tabindex="-1"></h2>
+        </div>
+        <button type="button" class="walkthrough-btn walkthrough-btn-link"
+                id="walkthrough-exit-btn">Exit</button>
+      </div>
+      <div class="walkthrough-content">
+        <p class="walkthrough-description" id="walkthrough-description"></p>
+        <ul class="walkthrough-list" id="walkthrough-list"></ul>
+        <div class="walkthrough-step-status" id="walkthrough-step-status"
+             aria-live="polite" aria-atomic="true"></div>
+        <div class="walkthrough-progress" id="walkthrough-progress" aria-hidden="true"></div>
+      </div>
+      <div class="walkthrough-actions">
+        <button type="button" class="walkthrough-btn walkthrough-btn-link"
+                id="walkthrough-skip-btn">Skip walkthrough</button>
+        <div class="walkthrough-actions-right">
+          <button type="button" class="walkthrough-btn walkthrough-btn-secondary"
+                  id="walkthrough-back-btn">Back</button>
+          <button type="button" class="walkthrough-btn walkthrough-btn-primary"
+                  id="walkthrough-next-btn">Next</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Settings modal -->
   <div id="settings-modal" class="settings-modal hidden">
     <div class="settings-modal-backdrop" id="settings-modal-backdrop"></div>
@@ -3947,6 +4277,14 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
           <span class="settings-row-desc">Live coaching, on-demand help, and question generation</span>
         </div>
         <span class="settings-status-pill" id="settings-ai-status">—</span>
+      </div>
+
+      <div class="settings-row">
+        <div class="settings-row-label">
+          <span class="settings-row-title">Interview Studio Walkthrough</span>
+          <span class="settings-row-desc">Review the controls, feedback, and pacing prompts</span>
+        </div>
+        <button class="settings-theme-toggle" id="open-walkthrough-btn" type="button">Open</button>
       </div>
     </div>
   </div>

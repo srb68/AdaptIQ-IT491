@@ -1,22 +1,20 @@
 import os
 from functools import wraps
 
-from dotenv import load_dotenv
-from flask import g, jsonify, request
-from sqlalchemy.exc import SQLAlchemyError
-
 from clerk_backend_api import (
     AuthenticateRequestOptions,
     authenticate_request,
 )
-
-from db.connection import SessionLocal
+from dotenv import load_dotenv
+from flask import g, jsonify, request
+from sqlalchemy.exc import SQLAlchemyError
 
 from auth.session_sync import (
-    resolve_clerk_session,
     SessionAccessDenied,
     SessionVerificationUnavailable,
+    resolve_clerk_session,
 )
+from db.connection import SessionLocal
 
 load_dotenv()
 
@@ -78,7 +76,7 @@ def clerk_required(view):
                     accepts_token=["session_token"],
                 ),
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - Return an authentication service error for Clerk SDK failures.
             return auth_error(
                 "AUTH_SERVICE_ERROR",
                 "Authentication unavailable",

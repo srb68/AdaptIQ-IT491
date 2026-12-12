@@ -1,44 +1,10 @@
-import os
 import uuid
 
 import pytest
-from dotenv import load_dotenv
-from sqlalchemy import create_engine, select
-from sqlalchemy.engine import make_url
-from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from auth.clerk_sync import sync_clerk_user
 from db.models import User
-
-
-load_dotenv(".env")
-
-source_url = make_url(os.environ["DATABASE_URL"])
-
-if source_url.database != "adaptiq_dev":
-    raise RuntimeError(
-        "Tests must be configured from adaptiq_dev"
-    )
-
-test_engine = create_engine(
-    source_url.set(database="adaptiq_test")
-)
-
-
-@pytest.fixture
-def db():
-    with test_engine.connect() as connection:
-        transaction = connection.begin()
-
-        with Session(
-            bind=connection,
-            join_transaction_mode="create_savepoint",
-        ) as session:
-            try:
-                yield session
-            finally:
-                session.close()
-                transaction.rollback()
 
 
 def test_create_clerk_user(db):

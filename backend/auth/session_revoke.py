@@ -1,6 +1,8 @@
-from datetime import datetime, timezone
-from db.models import Session, User
+from datetime import UTC, datetime
+
 from sqlalchemy import select
+
+from db.models import Session, User
 
 
 def revoke_local_session(db, user_id, clerk_session_id):
@@ -23,7 +25,7 @@ def revoke_local_session(db, user_id, clerk_session_id):
         return False
 
     if session.revoked_at is None:
-        session.revoked_at = datetime.now(timezone.utc)
+        session.revoked_at = datetime.now(UTC)
 
     return True
 
@@ -48,7 +50,7 @@ def revoke_all_local_sessions(db, user_id):
     if user is None:
         return 0
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # Record the logout-all cutoff.
     user.sessions_revoked_before = now

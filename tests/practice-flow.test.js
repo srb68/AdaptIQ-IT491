@@ -160,6 +160,17 @@ test('the guest link opens the interview setup independently of Firebase', () =>
   assert.match(interview, /id="weakness-continue-btn"[^>]*>Set Up Practice Interview/);
 });
 
+test('the interview studio has an accessible, reopenable first-practice walkthrough', () => {
+  assert.match(interview, /id="walkthrough-modal"[^>]*role="dialog"[^>]*aria-modal="true"/);
+  assert.match(interview, /id="walkthrough-exit-btn"/);
+  assert.match(interview, /id="walkthrough-skip-btn"/);
+  assert.match(interview, /adaptiq-studio-walkthrough-complete/);
+  assert.match(interview, /id="open-walkthrough-btn"/);
+  assert.match(interview, /event\.key === 'Escape'/);
+  assert.match(interview, /event\.shiftKey && document\.activeElement === first/);
+  assert.match(interview, /window\.AdaptIQ_UI\.startSession\(\)/);
+});
+
 test('the guest setup generates built-in questions and starts the dashboard without an API key', async () => {
   const bank = interview.indexOf('const FALLBACK_BANK');
   assert.notEqual(bank, -1);

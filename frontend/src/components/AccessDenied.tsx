@@ -9,7 +9,6 @@ export function AccessDenied({
 }: AccessDeniedProps) {
   return (
     <main
-      role="main"
       aria-labelledby="access-denied-heading"
       style={{
         maxWidth: "480px",
