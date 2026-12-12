@@ -54,6 +54,15 @@ Enable password recovery if passwords are enabled. Clerk's sign-in and sign-up
 components display field validation, duplicate-identity, verification, and
 recovery errors.
 
+In the Clerk Dashboard, open **User & authentication → Email**, enable
+**Verify at sign-up**, and choose **Email verification link**. AdaptIQ opens
+Clerk's prebuilt sign-up/sign-in UI, which sends the message through Clerk and
+handles verification, expired or invalid link errors, and the resend action.
+Clerk verification links expire after 10 minutes. Its prebuilt UI applies a
+30-second cooldown between resend requests. Sign-in methods whose trusted
+provider already asserts a verified email do not need a second verification
+email.
+
 ### Verify account access
 
 Use the team's Clerk development instance and two approved test identities.
@@ -65,11 +74,21 @@ Use the team's Clerk development instance and two approved test identities.
 
 An account change resets the in-progress interview for the current tab. Appearance preferences are shared by that browser. The backend returns `ACCOUNT_LINK_REQUIRED` when a different Clerk account presents a verified email that already belongs to a local account. Clerk's dashboard settings control prevention of duplicate identities at sign-up.
 
-For backend account provisioning, configure a Clerk webhook for
-`user.created` that points to `https://<backend-host>/api/webhooks/clerk`.
+For backend account provisioning, configure a Clerk webhook for `user.created`
+and `user.updated` that points to `https://<backend-host>/api/webhooks/clerk`.
 Copy the webhook signing secret into `CLERK_WEBHOOK_SIGNING_SECRET` in the
-backend environment. The backend accepts only a verified primary email and
-rejects an email already linked to another local account.
+backend environment. An unverified `user.created` event is acknowledged without
+provisioning a local account; a later verified `user.updated` event provisions
+it. The backend accepts only a verified primary email and rejects an email
+already linked to another local account.
+
+### Features that require a verified email
+
+All authenticated backend features require a local account provisioned from a
+verified Clerk primary email: `/api/auth/me`, logout endpoints, and organization
+permission lookups. Protected feature routes must use `@clerk_required`, which
+rejects identities that have not completed that provisioning step. Health and
+rate-limit demo endpoints are public and do not expose account data.
 
 ## 3. Install backend dependencies
 
