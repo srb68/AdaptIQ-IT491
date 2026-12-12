@@ -2,31 +2,58 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
 import httpx
 import pytest
+from redis import Redis
 from redis.exceptions import ConnectionError
 
 from app import create_app
+from coaching_queue import CoachingQueue
+from coaching_worker import process_next
 
 
-HELP = {"requestType": "help", "questionText": "Tell me about a project."}
-STREAM = b'data: {"type":"content_block_delta","delta":{"text":"Try an example."}}\n\n'
+def help_request(**extra):
+    return {
+        "interviewSessionId": str(uuid4()),
+        "requestId": str(uuid4()),
+        "requestType": "help",
+        "questionText": "Tell me about a project.",
+        **extra,
+    }
+
+
+def api(app, method, path, body=None, *, user="student", clerk_session="session-1"):
+    with app.test_client() as client:
+        headers = {"Authorization": f"Bearer {user}/{clerk_session}"} if user else {}
+        return client.open(path, method=method, json=body, headers=headers)
+
+
+def post(app, body=None, **auth):
+    return api(app, "POST", "/api/v1/coaching", body if body is not None else help_request(), **auth)
+
+
+def wait_until(condition):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
 
 
 @pytest.fixture
-def coaching_apps(monkeypatch):
+def make_app(monkeypatch):
     monkeypatch.setenv("CLERK_SECRET_KEY", "test-secret")
     monkeypatch.setenv("CLERK_AUDIENCE", "test-api")
     monkeypatch.setenv("CLERK_ISSUER", "https://test.example")
     monkeypatch.setenv("CLERK_AUTHORIZED_PARTIES", "http://localhost:8000")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-ai-key")
     monkeypatch.delenv("REDIS_URL", raising=False)
-    sent = []
-    apps = []
 
     def authenticate(req, options):
         token = req.headers.get("Authorization", "").removeprefix("Bearer ")
@@ -39,111 +66,205 @@ def coaching_apps(monkeypatch):
     def identity(db, user, session):
         return SimpleNamespace(id=f"db-{user}")
 
-    def anthropic(req):
-        sent.append(req)
-        return httpx.Response(200, stream=httpx.ByteStream(STREAM))
-
     monkeypatch.setattr("auth.clerk_auth.authenticate_request", authenticate)
     monkeypatch.setattr("auth.clerk_auth.resolve_clerk_session", identity)
+    monkeypatch.setattr("auth.clerk_auth.SessionLocal", SimpleNamespace(begin=nullcontext))
 
-    def make_app():
+    def factory(queue=None):
         app = create_app()
-        app.extensions["coaching_http"].close()
-        app.extensions["coaching_http"] = httpx.Client(transport=httpx.MockTransport(anthropic))
-        apps.append(app)
+        app.extensions["coaching_queue"] = queue
         return app
 
-    yield make_app, sent
-    for app in apps:
-        app.extensions["coaching_http"].close()
-        if limiter := app.extensions.get("coaching_limiter"):
-            limiter.redis_client.close()
+    return factory
 
 
-def post(app, user="student", session="session-1", body=HELP):
-    with app.test_client() as client:
-        return client.post(
-            "/api/v1/coaching",
-            json=body,
-            headers={"Authorization": f"Bearer {user}/{session}"},
-            buffered=True,
-        )
+@pytest.fixture
+def make_queue():
+    redis_url = os.getenv("TEST_REDIS_URL")
+    if not redis_url:
+        pytest.skip("Set TEST_REDIS_URL to test with Redis")
+    prefix = f"adaptiq:coaching:test:{uuid4().hex}"
+    clients = []
+
+    def factory(**settings):
+        redis_client = Redis.from_url(redis_url, decode_responses=True, socket_timeout=2)
+        clients.append(redis_client)
+        return CoachingQueue(redis_client, **{
+            "capacity": 50, "freshness_seconds": 45, "quota_limit": 10,
+            "quota_window_seconds": 60, **settings, "prefix": prefix,
+        })
+
+    yield factory
+    if clients:
+        keys = list(clients[0].scan_iter(match=f"{prefix}:*"))
+        if keys:
+            clients[0].delete(*keys)
+    for client in clients:
+        client.close()
 
 
-def test_coaching_stream_uses_server_credentials_and_reports_quota(coaching_apps):
-    make_app, sent = coaching_apps
-    app = make_app()
-    limiter = Mock()
-    limiter.consume.side_effect = [None, 8]
-    app.extensions["coaching_limiter"] = limiter
-
-    weaknesses = ["stuttering", "eye_contact", "distraction", "speaking_too_fast", "anxiety"]
-    response = post(app, body={**HELP, "profileId": "custom:" + "+".join(weaknesses), "weaknesses": weaknesses})
-    assert response.status_code == 200
-    assert response.mimetype == "text/event-stream"
-    assert response.data == STREAM
-    assert sent[0].headers["x-api-key"] == "test-ai-key"
-    assert HELP["questionText"] in json.loads(sent[0].content)["messages"][0]["content"]
-
-    response = post(app, session="session-2", body={"requestType": "intervention", "flagType": "FOCUS_DRIFT"})
-    assert response.status_code == 429
-    assert response.headers["Retry-After"] == "8"
-    assert len(sent) == 1
-    assert [call.args for call in limiter.consume.call_args_list] == [("db-student",), ("db-student",)]
+def test_invalid_or_unsigned_requests_never_enter_the_queue(make_app):
+    queue = Mock()
+    app = make_app(queue)
+    assert post(app, user=None).status_code == 401
+    assert post(app, help_request(questionText="")).status_code == 400
+    assert post(app, help_request(requestId="invalid-id")).status_code == 400
+    assert post(app, help_request(interviewSessionId="")).status_code == 400
+    assert post(app, help_request(requestType="intervention", flagType="flag", ces=True)).status_code == 400
+    assert post(app, help_request(resumeExcerpt="x" * (16 * 1024))).status_code == 413
+    queue.submit.assert_not_called()
 
 
-def test_coaching_rejects_unsigned_and_invalid_requests_before_quota(coaching_apps):
-    make_app, sent = coaching_apps
-    app = make_app()
-    limiter = Mock()
-    app.extensions["coaching_limiter"] = limiter
-
-    assert app.test_client().post("/api/v1/coaching", json=HELP).status_code == 401
-    assert post(app, body={"requestType": "help"}).status_code == 400
-    assert post(app, body={"requestType": "intervention", "flagType": "flag", "ces": True}).status_code == 400
-    assert post(app, body={**HELP, "resumeExcerpt": "x" * (16 * 1024)}).status_code == 413
-    limiter.consume.assert_not_called()
-    assert sent == []
-
-
-def test_redis_outage_prevents_any_provider_request(coaching_apps):
-    make_app, sent = coaching_apps
-    app = make_app()
-    limiter = Mock()
-    limiter.consume.side_effect = ConnectionError("test Redis outage")
-    app.extensions["coaching_limiter"] = limiter
-
-    response = post(app)
+def test_coaching_unavailable_without_config_or_redis(make_app):
+    assert post(make_app()).json["error"]["code"] == "COACHING_NOT_CONFIGURED"
+    queue = Mock()
+    queue.submit.side_effect = ConnectionError("test outage")
+    response = post(make_app(queue))
     assert response.status_code == 503
-    assert response.json["error"]["code"] == "COACHING_QUOTA_UNAVAILABLE"
-    assert sent == []
+    assert response.json["error"]["code"] == "COACHING_QUEUE_UNAVAILABLE"
 
 
-@pytest.mark.skipif(not os.getenv("TEST_REDIS_URL"), reason="Set TEST_REDIS_URL to test with Redis")
-def test_redis_quota_is_atomic_across_flask_apps_and_expires(coaching_apps, monkeypatch):
-    make_app, sent = coaching_apps
-    monkeypatch.setenv("REDIS_URL", os.environ["TEST_REDIS_URL"])
-    monkeypatch.setenv("COACHING_RATE_LIMIT_COUNT", "3")
-    monkeypatch.setenv("COACHING_RATE_LIMIT_WINDOW_SECONDS", "3")
-    apps = [make_app(), make_app()]
-    student = uuid4().hex
+def test_coaching_returns_pending_and_worker_completes_only_for_its_owner(make_app, make_queue):
+    first, second = make_app(make_queue()), make_app(make_queue())
+    worker_queue = make_queue()
+    sent = []
+    body = help_request(profileId="custom:stuttering+eye_contact", weaknesses=["stuttering", "eye_contact"])
 
-    def request_as_student(attempt):
-        return post(apps[attempt % 2], student, f"session-{attempt}")
+    pending = post(first, body)
+    location = pending.headers["Location"]
+    assert pending.status_code == 202
+    assert pending.headers["Cache-Control"] == "no-store"
+    assert pending.headers["Retry-After"] == "2"
+    assert location == f"/api/v1/coaching/{body['interviewSessionId']}/{body['requestId']}"
+    assert pending.json == {
+        "status": "pending", "requestId": body["requestId"],
+        "interviewSessionId": body["interviewSessionId"], "expiresInMs": 45000,
+    }
+    assert api(second, "GET", location).status_code == 202
+    assert api(second, "GET", location, user=None).status_code == 401
 
+    def anthropic(req):
+        sent.append(req)
+        assert api(second, "GET", location).status_code == 202
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "Try an example."}]})
+
+    with httpx.Client(transport=httpx.MockTransport(anthropic)) as client:
+        assert process_next(worker_queue, client, "worker-test-key") is True
+        assert process_next(worker_queue, client, "worker-test-key") is False
+
+    completed = api(second, "GET", location)
+    assert completed.status_code == 200
+    assert completed.json == {
+        "status": "completed", "requestId": body["requestId"],
+        "interviewSessionId": body["interviewSessionId"], "text": "Try an example.",
+    }
+    assert api(second, "GET", location, user="another-student").status_code == 404
+    assert api(second, "GET", location, clerk_session="session-2").status_code == 404
+    assert api(second, "GET", location.replace(body["interviewSessionId"], str(uuid4()))).status_code == 404
+    assert post(first, body).json == completed.json
+    assert len(sent) == 1
+    assert sent[0].headers["x-api-key"] == "worker-test-key"
+    assert body["questionText"] in json.loads(sent[0].content)["messages"][0]["content"]
+
+
+def test_concurrent_duplicates_do_not_spend_quota_or_create_extra_work(make_app, make_queue):
+    apps = [make_app(make_queue(quota_limit=1, quota_window_seconds=3)) for _ in range(2)]
+    body = help_request()
     with ThreadPoolExecutor(max_workers=8) as workers:
-        responses = list(workers.map(request_as_student, range(8)))
+        responses = list(workers.map(lambda attempt: post(apps[attempt % 2], body), range(8)))
+    assert all(response.status_code == 202 for response in responses)
+    assert len({response.headers["Location"] for response in responses}) == 1
+    assert post(apps[0], {**body, "questionText": "Different context"}).status_code == 409
 
-    assert sorted(response.status_code for response in responses) == [200] * 3 + [429] * 5
-    assert all(int(response.headers["Retry-After"]) > 0 for response in responses if response.status_code == 429)
-    assert len(sent) == 3
-    assert post(apps[1], uuid4().hex).status_code == 200
+    another_job = help_request()
+    limited = post(apps[1], another_job, clerk_session="session-2")
+    assert limited.status_code == 429
+    assert int(limited.headers["Retry-After"]) > 0
 
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        time.sleep(0.1)
-        if post(apps[0], student).status_code == 200:
-            break
-    else:
-        pytest.fail("Student quota did not reset after the Redis window expired")
-    assert len(sent) == 5
+    queues = [make_queue(), make_queue()]
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        claimed = list(workers.map(lambda queue: queue.claim(), queues))
+    assert sum(job is not None for job in claimed) == 1
+
+    assert post(apps[1], user="another-student").status_code == 202
+    assert wait_until(lambda: post(apps[1], another_job).status_code == 202)
+
+
+def test_capacity_includes_claimed_work_and_cancelled_feedback_is_discarded(make_app, make_queue):
+    queue = make_queue(capacity=1, quota_limit=1)
+    app = make_app(queue)
+    first_body = help_request()
+    second_body = help_request()
+    first = post(app, first_body)
+    busy = post(app, second_body, user="second")
+    assert busy.status_code == 503
+    assert busy.json["error"]["code"] == "COACHING_QUEUE_FULL"
+    assert int(busy.headers["Retry-After"]) > 0
+
+    location = first.headers["Location"]
+    assert api(app, "DELETE", location, user="second").status_code == 404
+    assert api(app, "DELETE", location).status_code == 204
+    assert post(app, first_body).status_code == 410
+    assert queue.claim() is None
+
+    second = post(app, second_body, user="second")
+    assert second.status_code == 202
+    location = second.headers["Location"]
+    job = queue.claim()
+    assert job is not None
+    assert post(app, user="third").status_code == 503
+    assert api(app, "DELETE", location, user="second").status_code == 204
+    assert post(app, user="third").status_code == 503
+    queue.finish(job, "Discard this response")
+    assert api(app, "GET", location, user="second").status_code == 410
+    assert post(app, user="third").status_code == 202
+
+
+def test_expiry_releases_waiting_and_abandoned_claims_without_retrying(make_app, make_queue):
+    queue = make_queue(capacity=2, freshness_seconds=1)
+    app = make_app(queue)
+    locations = [post(app).headers["Location"] for _ in range(2)]
+    abandoned = queue.claim()
+    assert abandoned is not None
+    assert wait_until(lambda: all(api(app, "GET", path).status_code == 410 for path in locations))
+
+    with httpx.Client(transport=httpx.MockTransport(Mock(side_effect=AssertionError("Expired job ran")))) as client:
+        assert process_next(queue, client, "worker-test-key") is False
+    queue.finish(abandoned, "Too late")
+    assert api(app, "GET", locations[0]).status_code == 410
+    assert post(app).status_code == 202
+
+
+def test_provider_error_is_terminal_and_does_not_retry(make_app, make_queue):
+    queue = make_queue()
+    app = make_app(queue)
+    body = help_request()
+    path = post(app, body).headers["Location"]
+    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(503))) as client:
+        assert process_next(queue, client, "worker-test-key") is True
+        assert process_next(queue, client, "worker-test-key") is False
+    result = api(app, "GET", path)
+    assert result.status_code == 502
+    assert result.json["error"]["code"] == "COACHING_PROVIDER_UNAVAILABLE"
+    assert post(app, body).status_code == 502
+
+
+def test_late_worker_cannot_finish_a_new_claim_after_idempotency_record_expires(make_app, make_queue):
+    queue = make_queue(capacity=1, freshness_seconds=1)
+    app = make_app(queue)
+    body = help_request()
+    path = post(app, body).headers["Location"]
+    original = queue.claim()
+    assert original is not None
+    # Shorten the metadata retention in the test to avoid a five-minute wait.
+    queue.redis_client.pexpire(original.key, queue.freshness_ms)
+    assert wait_until(lambda: not queue.redis_client.exists(original.key))
+
+    assert post(app, {**body, "questionText": "Replacement request"}).status_code == 202
+    replacement = queue.claim()
+    assert replacement is not None
+    queue.finish(original, "Stale feedback")
+    assert api(app, "GET", path).status_code == 202
+    assert post(app, user="other-student").status_code == 503
+    queue.finish(replacement, "Current feedback")
+    assert api(app, "GET", path).json["text"] == "Current feedback"

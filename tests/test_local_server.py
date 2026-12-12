@@ -12,18 +12,33 @@ import local_server
 
 
 class PreviewServerTest(unittest.TestCase):
-    def test_forwards_coaching_auth_and_retry_after(self):
+    def test_proxies_coaching_submission_status_and_cancellation(self):
         received = []
+        path = "/api/v1/coaching"
+        location = f"{path}/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002"
 
         class BackendHandler(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
-                received.append((self.path, self.headers["Authorization"], body))
-                self.send_response(429)
+                received.append((self.command, self.path, self.headers["Authorization"], body))
+                self.send_response(202)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("Retry-After", "8")
+                self.send_header("Retry-After", "2")
+                self.send_header("Location", location)
                 self.end_headers()
-                self.wfile.write(b'{"error":"limited"}')
+                self.wfile.write(b'{"status":"pending"}')
+
+            def do_GET(self):
+                received.append((self.command, self.path, self.headers["Authorization"], None))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"completed","text":"Example tip."}')
+
+            def do_DELETE(self):
+                received.append((self.command, self.path, self.headers["Authorization"], None))
+                self.send_response(204)
+                self.end_headers()
 
         with ThreadingHTTPServer(("127.0.0.1", 0), BackendHandler) as backend:
             with patch.object(local_server.PreviewHandler, "api_port", backend.server_port):
@@ -35,15 +50,28 @@ class PreviewServerTest(unittest.TestCase):
                     try:
                         client = HTTPConnection("127.0.0.1", preview.server_port, timeout=3)
                         self.addCleanup(client.close)
-                        path = "/api/v1/coaching"
                         token = "Bearer test-token"
                         body = b'{"requestType":"help"}'
                         client.request("POST", path, body, {"Authorization": token, "Content-Type": "application/json"})
                         response = client.getresponse()
-                        self.assertEqual(response.status, 429)
-                        self.assertEqual(response.headers["Retry-After"], "8")
-                        self.assertEqual(response.read(), b'{"error":"limited"}')
-                        self.assertEqual(received, [(path, token, body)])
+                        self.assertEqual(response.status, 202)
+                        self.assertEqual(response.headers["Retry-After"], "2")
+                        self.assertEqual(response.headers["Location"], location)
+                        self.assertEqual(response.read(), b'{"status":"pending"}')
+
+                        client.request("GET", location, headers={"Authorization": token})
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.read(), b'{"status":"completed","text":"Example tip."}')
+
+                        client.request("DELETE", location, headers={"Authorization": token})
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 204)
+                        self.assertEqual(response.read(), b"")
+                        self.assertEqual(received, [
+                            ("POST", path, token, body), ("GET", location, token, None),
+                            ("DELETE", location, token, None),
+                        ])
                     finally:
                         for server in servers:
                             server.shutdown()

@@ -13,6 +13,9 @@ from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parent
+COACHING_PATH = "/api/v1/coaching"
+UUID_PATTERN = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+COACHING_JOB_PATH = re.compile(rf"{COACHING_PATH}/{UUID_PATTERN}/{UUID_PATTERN}")
 PUBLIC_FILES = {
     "/index.html", "/app.html", "/auth.js", "/api-client.js", "/practice-auth-guard.js",
     "/metrics-math.js", "/platform.js",
@@ -38,8 +41,22 @@ def clerk_publishable_key():
 class PreviewHandler(SimpleHTTPRequestHandler):
     api_port = 5000
 
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if COACHING_JOB_PATH.fullmatch(path):
+            self._proxy_coaching("GET", path)
+            return
+        super().do_GET()
+
+    def do_DELETE(self):
+        path = urlsplit(self.path).path
+        if COACHING_JOB_PATH.fullmatch(path):
+            self._proxy_coaching("DELETE", path)
+            return
+        self.send_error(404)
+
     def do_POST(self):
-        if urlsplit(self.path).path != "/api/v1/coaching":
+        if urlsplit(self.path).path != COACHING_PATH:
             self.send_error(404)
             return
 
@@ -54,7 +71,9 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         if length > 16 * 1024:
             self.send_error(413, "Coaching context exceeds 16 KiB")
             return
+        self._proxy_coaching("POST", COACHING_PATH, self.rfile.read(length))
 
+    def _proxy_coaching(self, method, path, body=None):
         headers = {
             name: self.headers[name]
             for name in ("Authorization", "Content-Type", "Accept", "Origin", "Referer")
@@ -63,14 +82,15 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         upstream = HTTPConnection("127.0.0.1", self.api_port, timeout=35)
         try:
             try:
-                upstream.request("POST", "/api/v1/coaching", self.rfile.read(length), headers)
+                upstream.request(method, path, body, headers)
                 response = upstream.getresponse()
             except (OSError, HTTPException):
                 self.send_error(502, "Flask coaching API unavailable")
                 return
 
             self.send_response(response.status)
-            for name in ("Content-Type", "Content-Length", "Cache-Control", "Retry-After", "WWW-Authenticate"):
+            for name in ("Content-Type", "Content-Length", "Cache-Control", "Retry-After",
+                         "Location", "WWW-Authenticate"):
                 value = response.getheader(name)
                 if value is not None:
                     self.send_header(name, value)
@@ -79,7 +99,7 @@ class PreviewHandler(SimpleHTTPRequestHandler):
                 while chunk := response.read1(8192):
                     self.wfile.write(chunk)
             except (OSError, HTTPException):
-                # End the stream if either side disconnects after headers have been sent.
+                # End the response if either side disconnects after headers have been sent.
                 self.close_connection = True
         finally:
             upstream.close()

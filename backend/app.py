@@ -28,8 +28,9 @@ def create_app():
         resources={
             r"/api/*": {
                 "origins": ["http://localhost:8000"],
-                "methods": ["GET", "POST", "OPTIONS"],
+                "methods": ["GET", "POST", "DELETE", "OPTIONS"],
                 "allow_headers": ["Authorization", "Content-Type"],
+                "expose_headers": ["Location", "Retry-After"],
             }
         },
     )
