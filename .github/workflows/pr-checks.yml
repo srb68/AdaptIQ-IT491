@@ -1,6 +1,8 @@
 name: Pull Request Checks
 
-on: 
+on:
+  push:
+    branches: [main]
   pull_request:
     branches:
       - main
@@ -140,3 +142,40 @@ jobs:
       - name: Build Docker Backend Image
         if: ${{ !cancelled() }}
         run: docker build -t backend-ci ./backend
+
+      - name: Rehearse deployment and active session continuity
+        env:
+          TEST_RUNNER: ${{ runner.environment }}
+        run: |
+          docker tag backend-ci "adaptiq-backend:$GITHUB_SHA"
+          docker tag frontend-ci "adaptiq-frontend:$GITHUB_SHA"
+          bash deploy/test.sh
+
+  staging:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [frontend, backend, root-tests, docker]
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency:
+      group: adaptiq-staging
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Package commit images
+        env:
+          PUBLIC_KEY: ${{ vars.STAGING_CLERK_PUBLISHABLE_KEY }}
+        run: |
+          docker build --build-arg VITE_API_BASE_URL= --build-arg VITE_CLERK_PUBLISHABLE_KEY="$PUBLIC_KEY" -t "adaptiq-frontend:$GITHUB_SHA" frontend
+          docker build -t "adaptiq-backend:$GITHUB_SHA" backend
+          docker save "adaptiq-frontend:$GITHUB_SHA" "adaptiq-backend:$GITHUB_SHA" | gzip > "$RUNNER_TEMP/images.gz"
+      - name: Deploy current main over SSH
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ secrets.STAGING_SSH_TARGET }}
+          KEY: ${{ secrets.STAGING_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+          DB_PASSWORD: ${{ secrets.STAGING_POSTGRES_PASSWORD }}
+          APP_ENV: ${{ secrets.STAGING_BACKEND_ENV }}
+        run: bash deploy/send.sh

@@ -1,0 +1,30 @@
+services:
+  backend:
+    image: adaptiq-backend:${SHA:?}
+    restart: unless-stopped
+    env_file:
+      - path: runtime.env
+        format: raw
+    environment:
+      DATABASE_URL: postgresql+psycopg://adaptiq:${POSTGRES_PASSWORD:?}@adaptiq-db/adaptiq
+    networks: [default, data]
+    healthcheck:
+      interval: 3s
+      retries: 15
+  frontend:
+    image: adaptiq-frontend:${SHA:?}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      default:
+      edge:
+        aliases: ["web-${SLOT:?}"]
+networks:
+  data:
+    external: true
+    name: adaptiq-data
+  edge:
+    external: true
+    name: adaptiq-edge
