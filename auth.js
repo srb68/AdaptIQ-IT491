@@ -44,6 +44,11 @@
       return;
     }
     lastUserId = userId;
+    if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('adaptiq:auth-state', {
+        detail: { signedIn: Boolean(user), userId },
+      }));
+    }
 
     const email = user?.primaryEmailAddress?.emailAddress;
     const identity = email || user?.fullName;

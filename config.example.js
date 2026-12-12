@@ -6,6 +6,7 @@
 // For a real production deployment, leave this empty and route Claude calls
 // through a server proxy (e.g. a Firebase Cloud Function) that holds the key.
 window.ADAPTIQ_CONFIG = {
+  apiBaseUrl: "http://localhost:5000",
   clerkPublishableKey: "", // Browser-safe Clerk publishable key (pk_...).
   claudeApiKey: "",
   // Enable after the team approves the reflection wording.

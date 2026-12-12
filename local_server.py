@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC_FILES = {
-    "/index.html", "/app.html", "/auth.js", "/metrics-math.js", "/platform.js",
+    "/index.html", "/app.html", "/auth.js", "/api-client.js", "/onboarding-activity.js", "/metrics-math.js", "/platform.js",
     "/resume-worker.js", "/speaking-pace.js", "/tracker.js", "/ui.js",
     "/integration/test.html", "/integration/brain.js",
     "/perception/test.html", "/perception/sensors.js",

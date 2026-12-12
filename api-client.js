@@ -4,7 +4,7 @@
  */
 
 (() => {
-  const API_BASE_URL = "http://localhost:5000";
+  const API_BASE_URL = window.ADAPTIQ_CONFIG?.apiBaseUrl?.replace(/\/$/, "") || "http://localhost:5000";
 
   let pendingTokenRequest = null;
 
