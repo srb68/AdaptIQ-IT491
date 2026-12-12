@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tester onboarding progress · AdaptIQ</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; padding: 24px; background: #1c1c1e; color: #f5f5f7; }
+    main { max-width: 1100px; margin: 0 auto; }
+    header, .toolbar, .invite { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    button, input, select { min-height: 40px; padding: 8px 12px; font: inherit; }
+    button { cursor: pointer; }
+    input, select { background: #2c2c2e; color: inherit; border: 1px solid #777; border-radius: 5px; }
+    button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #64a8ff; outline-offset: 2px; }
+    .panel { margin-top: 20px; padding: 18px; border: 1px solid #555; border-radius: 10px; background: #252527; }
+    .status { min-height: 1.5em; }
+    .muted { color: #c4c4c8; }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+    th, td { text-align: left; border-bottom: 1px solid #555; padding: 10px 8px; }
+    th { position: sticky; top: 0; background: #252527; }
+    .table-wrap { overflow-x: auto; }
+    .actions { display: flex; gap: 8px; }
+    .danger { border: 1px solid #e58989; color: #ffdede; background: transparent; }
+    @media (max-width: 700px) { body { padding: 14px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Tester onboarding progress</h1>
+        <p class="muted">Pseudonymous milestone data for your authorized organizations.</p>
+      </div>
+      <div>
+        <span id="account-name" hidden></span>
+        <span id="account-sub" class="muted">Checking sign-in…</span>
+        <button id="account-auth-btn" type="button"><span id="account-btn-label">Sign in</span></button>
+        <span id="account-avatar-sm" hidden></span><span id="account-avatar-lg" hidden></span>
+        <span id="account-auth-status" hidden></span>
+      </div>
+    </header>
+
+    <section class="panel" aria-labelledby="dashboard-controls-heading">
+      <h2 id="dashboard-controls-heading">Cohort view</h2>
+      <div class="toolbar">
+        <label>Organization <select id="organization-select" disabled><option>Loading…</option></select></label>
+        <label>Filter cohort <input id="cohort-filter" maxlength="64" autocomplete="off" placeholder="e.g. pilot-dec"></label>
+        <button id="refresh-button" type="button" disabled>Refresh</button>
+        <button id="delete-cohort-button" class="danger" type="button" disabled>Delete cohort data</button>
+      </div>
+      <div class="invite">
+        <label>Invite link for cohort <input id="invite-cohort" maxlength="64" autocomplete="off" placeholder="e.g. pilot-dec"></label>
+        <button id="copy-invite-button" type="button" disabled>Copy tester link</button>
+      </div>
+      <p id="dashboard-status" class="status" role="status" aria-live="polite">Loading authorized organizations…</p>
+      <p id="progress-summary" class="muted" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table>
+          <caption class="muted">Tester ID, cohort, onboarding status, and last activity only</caption>
+          <thead><tr><th scope="col">Tester ID</th><th scope="col">Cohort</th><th scope="col">Status</th><th scope="col">Last activity (UTC)</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="progress-rows"><tr><td colspan="5">No records loaded.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script src="config.js"></script>
+  <script src="auth.js"></script>
+  <script src="api-client.js"></script>
+  <script>
+    (() => {
+      const $ = id => document.getElementById(id);
+      const statusLabels = [
+        'verified', 'setup_started', 'setup_completed',
+        'walkthrough_completed', 'walkthrough_skipped',
+      ];
+      const orgSelect = $('organization-select');
+      const body = $('progress-rows');
+      const status = $('dashboard-status');
+      let organizations = [];
+
+      async function api(path, options = {}) {
+        const response = await window.AdaptIQ_API.authenticatedFetch(path, {
+          ...options,
+          headers: { 'Content-Type': 'application/json', ...options.headers },
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error?.message || 'Request failed');
+        return data;
+      }
+
+      function selectedOrganization() { return orgSelect.value; }
+
+      async function loadRows() {
+        const organizationId = selectedOrganization();
+        if (!organizationId) return;
+        const selectedOrg = organizations.find(org => org.organization_id === organizationId);
+        status.textContent = 'Loading tester progress…';
+        const cohort = $('cohort-filter').value.trim();
+        const query = cohort ? `?cohort_id=${encodeURIComponent(cohort)}` : '';
+        try {
+          const data = await api(`/api/organizations/${organizationId}/onboarding-progress${query}`);
+          body.replaceChildren();
+          const summary = new Map();
+          data.records.forEach(record => summary.set(record.onboarding_status, (summary.get(record.onboarding_status) || 0) + 1));
+          $('progress-summary').textContent = data.records.length
+            ? `Cohort totals: ${[...summary.entries()].map(([name, count]) => `${name}: ${count}`).join(' · ')}`
+            : 'No onboarding progress recorded for this cohort.';
+          if (!data.records.length) {
+            const row = body.insertRow();
+            const cell = row.insertCell(); cell.colSpan = 5; cell.textContent = 'No tester records for this cohort.';
+          }
+          for (const record of data.records) {
+            const row = body.insertRow();
+            for (const value of [record.tester_id, record.cohort_id, record.onboarding_status, new Date(record.last_activity_at).toISOString().replace('T', ' ').replace('Z', ' UTC')]) {
+              row.insertCell().textContent = value;
+            }
+            const actions = row.insertCell();
+            if (!selectedOrg?.can_manage) {
+              actions.textContent = 'Read only';
+              continue;
+            }
+            const group = document.createElement('div'); group.className = 'actions';
+            const select = document.createElement('select'); select.setAttribute('aria-label', `Correct status for tester ${record.tester_id}`);
+            statusLabels.forEach(value => { const option = document.createElement('option'); option.value = value; option.textContent = value; select.appendChild(option); });
+            select.value = record.onboarding_status;
+            const correct = document.createElement('button'); correct.type = 'button'; correct.textContent = 'Correct';
+            correct.addEventListener('click', async () => {
+              try {
+                await api(`/api/organizations/${organizationId}/onboarding-progress/${record.tester_id}`, { method: 'PATCH', body: JSON.stringify({ onboarding_status: select.value }) });
+                await loadRows();
+              } catch (error) { status.textContent = error.message; }
+            });
+            const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'danger'; remove.textContent = 'Delete';
+            remove.addEventListener('click', async () => {
+              if (!window.confirm(`Delete progress for tester ${record.tester_id}?`)) return;
+              try {
+                await api(`/api/organizations/${organizationId}/onboarding-progress/${record.tester_id}`, { method: 'DELETE' });
+                await loadRows();
+              } catch (error) { status.textContent = error.message; }
+            });
+            group.append(select, correct, remove); actions.appendChild(group);
+          }
+          status.textContent = `${data.records.length} tester record${data.records.length === 1 ? '' : 's'} loaded.`;
+        } catch (error) { status.textContent = error.message; }
+      }
+
+      async function initialize() {
+        try {
+          await window.AdaptIQAuthReady;
+          if (!window.AdaptIQ_Auth?.user) {
+            status.textContent = 'Sign in with an authorized supervisor account to continue.';
+            return;
+          }
+          const data = await api('/api/onboarding-progress/organizations');
+          organizations = data.organizations;
+          orgSelect.replaceChildren();
+          for (const org of organizations) {
+            const option = document.createElement('option'); option.value = org.organization_id; option.textContent = org.name;
+            orgSelect.appendChild(option);
+          }
+          if (!organizations.length) {
+            status.textContent = 'No organizations grant onboarding progress access to this account.';
+            return;
+          }
+          orgSelect.disabled = false; $('refresh-button').disabled = false; $('copy-invite-button').disabled = false;
+          $('delete-cohort-button').disabled = !organizations[0].can_manage;
+          await loadRows();
+        } catch (error) { status.textContent = error.message; }
+      }
+
+      $('refresh-button').addEventListener('click', () => void loadRows());
+      $('cohort-filter').addEventListener('keydown', event => { if (event.key === 'Enter') void loadRows(); });
+      orgSelect.addEventListener('change', () => {
+        const selected = organizations.find(org => org.organization_id === selectedOrganization());
+        $('delete-cohort-button').disabled = !selected?.can_manage;
+        void loadRows();
+      });
+      $('delete-cohort-button').addEventListener('click', async () => {
+        const cohort = $('cohort-filter').value.trim();
+        if (!cohort) { status.textContent = 'Enter a cohort code in the filter to delete its data.'; return; }
+        if (!window.confirm(`Permanently delete all progress for cohort ${cohort}?`)) return;
+        try {
+          const data = await api(`/api/organizations/${selectedOrganization()}/onboarding-progress/cohorts/${encodeURIComponent(cohort)}`, { method: 'DELETE' });
+          status.textContent = `Deleted ${data.count} record${data.count === 1 ? '' : 's'} for cohort ${cohort}.`;
+          await loadRows();
+        } catch (error) { status.textContent = error.message; }
+      });
+      $('copy-invite-button').addEventListener('click', async () => {
+        const cohort = $('invite-cohort').value.trim();
+        if (!cohort || !selectedOrganization()) { status.textContent = 'Enter a cohort code first.'; return; }
+        const url = new URL('app.html', window.location.href);
+        url.searchParams.set('organization_id', selectedOrganization());
+        url.searchParams.set('cohort_id', cohort);
+        try { await navigator.clipboard.writeText(url.href); status.textContent = 'Tester link copied.'; }
+        catch { status.textContent = `Copy this tester link: ${url.href}`; }
+      });
+      void initialize();
+    })();
+  </script>
+</body>
+</html>

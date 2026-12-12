@@ -1,22 +1,8 @@
 from sqlalchemy import select
 
+from auth.role_permissions import ROLE_PERMISSIONS
 from db.connection import SessionLocal
 from db.models import Permission, Role, RolePermission
-
-ROLE_PERMISSIONS = {
-    "candidate": [
-        "practice:view",
-        "practice:create",
-    ],
-    "coach": [
-        "candidate:review",
-    ],
-    "organization_admin": [
-        "organization:manage",
-        "candidate:review",
-    ],
-}
-
 
 def seed_permissions():
     with SessionLocal.begin() as db:

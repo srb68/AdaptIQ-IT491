@@ -3833,6 +3833,9 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
           render();
         } else {
           markComplete();
+          window.dispatchEvent(new CustomEvent('adaptiq:onboarding-walkthrough', {
+            detail: { status: 'walkthrough_completed' },
+          }));
           beginPractice();
         }
       });
@@ -3840,6 +3843,9 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
       exitBtn?.addEventListener('click', exitWalkthrough);
       skipBtn?.addEventListener('click', () => {
         markComplete();
+        window.dispatchEvent(new CustomEvent('adaptiq:onboarding-walkthrough', {
+          detail: { status: 'walkthrough_skipped' },
+        }));
         beginPractice();
       });
       backdrop?.addEventListener('click', exitWalkthrough);
@@ -4285,6 +4291,14 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
           <span class="settings-row-desc">Review the controls, feedback, and pacing prompts</span>
         </div>
         <button class="settings-theme-toggle" id="open-walkthrough-btn" type="button">Open</button>
+      </div>
+
+      <div class="settings-row">
+        <div class="settings-row-label">
+          <span class="settings-row-title">Tester Onboarding Progress</span>
+          <span class="settings-row-desc">Limited cohort view for authorized supervisors</span>
+        </div>
+        <a class="settings-theme-toggle" href="onboarding-dashboard.html">Open</a>
       </div>
     </div>
   </div>
@@ -6318,8 +6332,151 @@ return {
       });
     })();
   </script>
+  <section id="onboarding-progress-notice" hidden role="dialog" aria-modal="true" aria-labelledby="onboarding-progress-title" aria-describedby="onboarding-progress-copy" style="position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;padding:20px">
+    <div style="max-width:560px;background:var(--bg-panel);color:var(--text-primary);border:1px solid var(--border-bright);border-radius:14px;padding:24px">
+      <h2 id="onboarding-progress-title" tabindex="-1">Tester progress data</h2>
+      <p id="onboarding-progress-copy" style="line-height:1.6;margin:14px 0">
+        This cohort collects a random tester ID, cohort code, onboarding milestone, and the time each milestone is reached so project supervisors can identify setup problems. The progress view does not include your name, email, disability information, interview content, password, or authentication token. The service stores an internal account ID so only your account can update your row; supervisors do not see it. Only authorized supervisors in your organization can view your progress. Participation is optional; declining will not block practice. An authorized supervisor deletes cohort records when the cohort closes. Contact the study supervisor who shared your tester link to request a correction or deletion. Progress tracking does not capture your screen, microphone, or interview answers; the practice app may use the camera or microphone separately if you enable those features.
+      </p>
+      <div style="display:flex;gap:12px;justify-content:flex-end;flex-wrap:wrap">
+        <button id="onboarding-progress-decline" type="button">Continue without tracking</button>
+        <button id="onboarding-progress-accept" type="button">Agree and continue</button>
+      </div>
+    </div>
+  </section>
   <script src="auth.js"></script>
   <script src="api-client.js"></script>
   <script src="practice-auth-guard.js"></script>
+  <script>
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const organizationId = params.get('organization_id');
+      const cohortId = params.get('cohort_id');
+      if (!organizationId || !cohortId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(cohortId)) return;
+      const notice = document.getElementById('onboarding-progress-notice');
+      const accept = document.getElementById('onboarding-progress-accept');
+      const decline = document.getElementById('onboarding-progress-decline');
+      const noticeVersion = 'asi8-v1';
+      const dismissedKey = userId => `adaptiq.onboarding.notice.dismissed:${noticeVersion}:${organizationId}:${cohortId}:${userId}`;
+      let consentKey = null;
+      let accepted = false;
+      let noticeReturnFocus = null;
+      let inFlight = Promise.resolve();
+
+      function showNotice() {
+        noticeReturnFocus = document.activeElement;
+        notice.hidden = false;
+        notice.style.display = 'flex';
+        document.getElementById('onboarding-progress-title').focus();
+      }
+
+      function closeNotice() {
+        notice.hidden = true;
+        notice.style.display = 'none';
+        if (noticeReturnFocus?.isConnected) noticeReturnFocus.focus();
+      }
+
+      async function updateProgress(onboardingStatus) {
+        if (!accepted || !window.AdaptIQ_Auth?.user || !window.AdaptIQ_API) return;
+        inFlight = inFlight.then(async () => {
+          const response = await window.AdaptIQ_API.authenticatedFetch(
+            `/api/organizations/${organizationId}/onboarding-progress/me`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                cohort_id: cohortId,
+                onboarding_status: onboardingStatus,
+                notice_acknowledged: true,
+                notice_version: noticeVersion,
+              }),
+            }
+          );
+          if (!response.ok) throw new Error('Tester progress update failed');
+        }).catch(() => {
+          // Later milestones retry the same idempotent update if connectivity returns.
+        });
+        return inFlight;
+      }
+
+      function enableForUser(user) {
+        consentKey = `adaptiq.onboarding.notice.accepted:${noticeVersion}:${organizationId}:${cohortId}:${user.id}`;
+        try {
+          if (sessionStorage.getItem(dismissedKey(user.id)) === 'true') {
+            accepted = false;
+            closeNotice();
+            return;
+          }
+          accepted = sessionStorage.getItem(consentKey) === 'true';
+        } catch (error) {}
+        if (accepted) {
+          void updateProgress('verified');
+          closeNotice();
+        } else {
+          showNotice();
+        }
+      }
+
+      accept.addEventListener('click', () => {
+        const user = window.AdaptIQ_Auth?.user;
+        if (user) {
+          consentKey = `adaptiq.onboarding.notice.accepted:${noticeVersion}:${organizationId}:${cohortId}:${user.id}`;
+          try { sessionStorage.setItem(consentKey, 'true'); } catch (error) {}
+          accepted = true;
+          closeNotice();
+          void updateProgress('verified');
+        } else {
+          closeNotice();
+          document.getElementById('account-auth-btn')?.focus();
+        }
+      });
+      decline.addEventListener('click', () => {
+        accepted = false;
+        const user = window.AdaptIQ_Auth?.user;
+        if (user) {
+          try { sessionStorage.setItem(dismissedKey(user.id), 'true'); } catch (error) {}
+        }
+        closeNotice();
+      });
+      notice.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          decline.click();
+          return;
+        }
+        if (event.key !== 'Tab') return;
+        if (event.shiftKey && (
+          document.activeElement === decline ||
+          document.activeElement === document.getElementById('onboarding-progress-title')
+        )) {
+          event.preventDefault(); accept.focus();
+        } else if (!event.shiftKey && document.activeElement === accept) {
+          event.preventDefault(); decline.focus();
+        }
+      });
+
+      document.getElementById('weakness-continue-btn')?.addEventListener('click', () => {
+        void updateProgress('setup_started');
+      }, true);
+      document.getElementById('setup-start-btn')?.addEventListener('click', () => {
+        void updateProgress('setup_completed');
+      }, true);
+      window.addEventListener('adaptiq:onboarding-walkthrough', event => {
+        void updateProgress(event.detail?.status);
+      });
+
+      try {
+        if (window.AdaptIQ_Auth?.user) {
+          enableForUser(window.AdaptIQ_Auth.user);
+        } else {
+          showNotice();
+        }
+      } catch (error) { showNotice(); }
+
+      window.AdaptIQAuthReady?.then(() => {
+        if (window.AdaptIQ_Auth?.user) enableForUser(window.AdaptIQ_Auth.user);
+      }).catch(() => {});
+    })();
+  </script>
 </body>
 </html>
