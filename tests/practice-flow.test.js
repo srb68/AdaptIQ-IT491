@@ -176,9 +176,27 @@ test('the guest setup generates built-in questions and starts the dashboard with
   assert.notEqual(bank, -1);
   const begin = interview.lastIndexOf('<script>', bank) + '<script>'.length;
   const document = pageElements();
-  document.querySelectorAll = selector => selector === '.setup-type-chip input:checked'
-    ? [{ value: 'Behavioral' }]
-    : [];
+  const makeSteps = () => [1, 2, 3].map(step => {
+    const classes = new Set(step === 1 ? ['active'] : []);
+    return {
+      dataset: { step: String(step) },
+      classList: {
+        contains: name => classes.has(name),
+        toggle(name, enabled) {
+          if (enabled) classes.add(name);
+          else classes.delete(name);
+        },
+      },
+    };
+  });
+  const panels = makeSteps();
+  const progress = makeSteps();
+  let selectedTypes = [{ value: 'Behavioral' }];
+  document.querySelectorAll = selector => ({
+    '.setup-step': panels,
+    '.setup-prog-step': progress,
+    '.setup-type-chip input:checked': selectedTypes,
+  })[selector] || [];
   document.createElement = () => ({
     style: {},
     querySelector: () => ({}),
@@ -198,15 +216,35 @@ test('the guest setup generates built-in questions and starts the dashboard with
     },
   });
   const click = id => document.getElementById(id).listeners.click();
+  const activeSteps = elements => elements.filter(element => element.classList.contains('active')).map(element => element.dataset.step);
+  const validation = document.getElementById('setup-step-error');
   click('weakness-continue-btn');
+  assert.deepEqual(activeSteps(panels), ['1']);
+  click('setup-next-step');
+  assert.deepEqual(activeSteps(panels), ['2']);
+  assert.deepEqual(activeSteps(progress), ['2']);
+  assert.equal(progress[0].classList.contains('done'), true);
+  assert.equal(document.getElementById('setup-prev-step').style.visibility, 'visible');
+  selectedTypes = [];
+  click('setup-next-step');
+  assert.deepEqual(activeSteps(panels), ['2']);
+  assert.equal(validation.style.display, 'block');
+  click('setup-prev-step');
+  assert.deepEqual(activeSteps(panels), ['1']);
+  assert.equal(validation.style.display, 'none');
+  selectedTypes = [{ value: 'Behavioral' }];
   click('setup-next-step');
   click('setup-next-step');
+  assert.deepEqual(activeSteps(panels), ['3']);
+  assert.equal(document.getElementById('setup-next-step').style.display, 'none');
   await click('setup-generate-btn');
   click('setup-start-btn');
   assert.ok(questions.length > 0);
   assert.equal(renderedQuestions.length, questions.length);
   assert.deepEqual(actions, ['dashboard', 'start']);
   click('weakness-continue-btn');
+  assert.deepEqual(activeSteps(panels), ['1']);
+  assert.equal(document.getElementById('setup-next-step').style.display, '');
   click('setup-next-step');
   click('setup-next-step');
   click('setup-start-btn');

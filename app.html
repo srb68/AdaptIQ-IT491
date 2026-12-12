@@ -3382,7 +3382,7 @@ Clarity</div>
 
         <!-- STEP 1: JOB DETAILS -->
         <div class="setup-step active" data-step="1">
-          <h2 class="setup-heading">Tell us about the job</h2>
+          <h2 class="setup-heading" tabindex="-1">Tell us about the job</h2>
           <p class="setup-sub">Every question gets tailored to it</p>
 
           <div class="landing-section-label">Job Details</div>
@@ -3397,7 +3397,7 @@ Clarity</div>
 
         <!-- STEP 2: INTERVIEW TYPE -->
         <div class="setup-step" data-step="2">
-          <h2 class="setup-heading">What kind of interview?</h2>
+          <h2 class="setup-heading" tabindex="-1">What kind of interview?</h2>
           <p class="setup-sub">Pick every type you want to practice</p>
 
           <div class="landing-section-label">Question Types</div>
@@ -3413,7 +3413,7 @@ Clarity</div>
 
         <!-- STEP 3: CUSTOMIZE & GENERATE -->
         <div class="setup-step" data-step="3">
-          <h2 class="setup-heading">Customize your questions</h2>
+          <h2 class="setup-heading" tabindex="-1">Customize your questions</h2>
           <p class="setup-sub">Generate, review, regenerate until it feels right</p>
 
           <div class="landing-section-label">Final Touches</div>
@@ -3503,15 +3503,28 @@ Clarity</div>
     let step = 1;
 
     function showStep(n) {
-  step = Math.max(1, Math.min(TOTAL_STEPS, n));
-  document.querySelector?.('.setup-progress')?.setAttribute('aria-label', `Step ${step} of ${TOTAL_STEPS}`);
-  if ($('setup-step-label')) $('setup-step-label').textContent = `Step ${step} of ${TOTAL_STEPS}`;
-  const announcement = $('setup-step-announcement');
-  if (announcement) {
-    announcement.textContent = `Step ${step} of ${TOTAL_STEPS}`;
-  }
-  const heading = document.querySelector?.(`.setup-step[data-step="${step}"] h2`);
-  heading?.focus?.();}
+      step = Math.max(1, Math.min(TOTAL_STEPS, n));
+      document.querySelectorAll('.setup-step').forEach(panel => {
+        panel.classList.toggle('active', Number(panel.dataset.step) === step);
+      });
+      document.querySelectorAll('.setup-prog-step').forEach(indicator => {
+        const stepNumber = Number(indicator.dataset.step);
+        indicator.classList.toggle('active', stepNumber === step);
+        indicator.classList.toggle('done', stepNumber < step);
+      });
+      $('setup-prev-step').style.visibility = step === 1 ? 'hidden' : 'visible';
+      $('setup-next-step').style.display = step === TOTAL_STEPS ? 'none' : '';
+      $('setup-step-error').style.display = 'none';
+
+      const stepLabel = `Step ${step} of ${TOTAL_STEPS}`;
+      document.querySelector?.('.setup-progress')?.setAttribute('aria-label', stepLabel);
+      const label = $('setup-step-label');
+      if (label) label.textContent = stepLabel;
+      const announcement = $('setup-step-announcement');
+      if (announcement) announcement.textContent = stepLabel;
+      const heading = document.querySelector?.(`.setup-step[data-step="${step}"] h2`);
+      heading?.focus?.();
+    }
     $('setup-next-step').addEventListener('click', () => {
       if (step === 2 && selectedTypes().length === 0) {
         const err = $('setup-step-error');
