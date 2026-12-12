@@ -849,8 +849,13 @@
       transition: border-color 180ms, background 180ms;
     }
     .setup-input:focus { border-color: rgba(var(--overlay-rgb),0.25); background: rgba(var(--overlay-rgb),0.05); }
+    .setup-input:focus-visible { outline: 3px solid #5b8def; outline-offset: 2px; }
     .setup-input::placeholder { color: rgba(var(--overlay-rgb),0.25); }
     textarea.setup-input { flex: 1; min-height: 100px; resize: none; line-height: 1.6; }
+    .setup-screen-reader {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
 
     /* Question-type toggle chips */
     .setup-types {
@@ -871,7 +876,8 @@
       transition: background 0.18s, border-color 0.18s;
     }
     .setup-type-chip:hover { border-color: rgba(var(--overlay-rgb),0.2); }
-    .setup-type-chip input { display: none; }
+    .setup-type-chip input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .setup-type-chip:focus-within { outline: 3px solid #5b8def; outline-offset: 3px; }
     .setup-type-chip .box {
       width: 14px; height: 14px;
       border: 1px solid rgba(var(--overlay-rgb),0.4);
@@ -3372,8 +3378,9 @@ Clarity</div>
 
       <div class="setup-wizard">
         <!-- Progress indicator -->
-        <div class="setup-progress">
-          <div class="setup-prog-step active" data-step="1"><span class="num">1</span><span class="lbl">Job Details</span></div>
+        <div class="setup-progress" role="group" aria-label="Interview setup progress">
+          <span id="setup-step-announcement" class="setup-screen-reader" role="status" aria-live="polite" aria-atomic="true">Step 1 of 3</span>
+          <div class="setup-prog-step active" data-step="1" aria-current="step"><span class="num">1</span><span class="lbl">Job Details</span></div>
           <div class="setup-prog-line"></div>
           <div class="setup-prog-step" data-step="2"><span class="num">2</span><span class="lbl">Interview Type</span></div>
           <div class="setup-prog-line"></div>
@@ -3382,22 +3389,25 @@ Clarity</div>
 
         <!-- STEP 1: JOB DETAILS -->
         <div class="setup-step active" data-step="1">
-          <h2 class="setup-heading">Tell us about the job</h2>
+          <h2 class="setup-heading" tabindex="-1">Tell us about the job</h2>
           <p class="setup-sub">Every question gets tailored to it</p>
 
           <div class="landing-section-label">Job Details</div>
           <div class="setup-field-row">
+            <label class="setup-screen-reader" for="setup-role">Target role</label>
             <input id="setup-role" class="setup-input" autocomplete="off" placeholder="Role title — e.g. Data Analyst Intern">
+            <label class="setup-screen-reader" for="setup-company">Company</label>
             <input id="setup-company" class="setup-input" autocomplete="off" placeholder="Company — e.g. Prudential">
           </div>
           <div style="height:12px"></div>
+          <label class="setup-screen-reader" for="setup-jd">Job description (optional)</label>
           <textarea id="setup-jd" class="setup-input" autocomplete="off"
                     placeholder="Paste the job description here… (optional)"></textarea>
         </div>
 
         <!-- STEP 2: INTERVIEW TYPE -->
         <div class="setup-step" data-step="2">
-          <h2 class="setup-heading">What kind of interview?</h2>
+          <h2 class="setup-heading" tabindex="-1">What kind of interview?</h2>
           <p class="setup-sub">Pick every type you want to practice</p>
 
           <div class="landing-section-label">Question Types</div>
@@ -3413,10 +3423,11 @@ Clarity</div>
 
         <!-- STEP 3: CUSTOMIZE & GENERATE -->
         <div class="setup-step" data-step="3">
-          <h2 class="setup-heading">Customize your questions</h2>
+          <h2 class="setup-heading" tabindex="-1">Customize your questions</h2>
           <p class="setup-sub">Generate, review, regenerate until it feels right</p>
 
           <div class="landing-section-label">Final Touches</div>
+          <label class="setup-screen-reader" for="setup-notes">Additional practice notes (optional)</label>
           <textarea id="setup-notes" class="setup-input" autocomplete="off" style="min-height:64px"
                     placeholder="Anything else? Team, tech stack, what you're nervous about…"></textarea>
           <div style="height:12px"></div>
@@ -3430,7 +3441,7 @@ Clarity</div>
           </div>
 
           <button class="setup-generate-btn" id="setup-generate-btn" type="button">Generate Questions</button>
-          <div class="setup-error" id="setup-error"></div>
+          <div class="setup-error" id="setup-error" role="alert" aria-live="assertive"></div>
 
           <div class="landing-section-label">Your Questions</div>
           <div class="setup-questions" id="setup-questions">
@@ -3442,7 +3453,7 @@ Clarity</div>
         <!-- Wizard navigation -->
         <div class="setup-nav">
           <button class="setup-nav-btn" id="setup-prev-step" type="button" style="visibility:hidden">← Back</button>
-          <div class="setup-error" id="setup-step-error" style="margin-top:0"></div>
+          <div class="setup-error" id="setup-step-error" role="alert" aria-live="assertive" style="margin-top:0"></div>
           <button class="setup-nav-btn primary" id="setup-next-step" type="button">Continue →</button>
         </div>
       </div>
@@ -3497,21 +3508,81 @@ Clarity</div>
     let generated = [];
 
     const $ = (id) => document.getElementById(id);
+    const DRAFT_KEY = 'adaptiq.interview-setup.draft';
 
     // ── Wizard step navigation ──
     const TOTAL_STEPS = 3;
     let step = 1;
 
     function showStep(n) {
-  step = Math.max(1, Math.min(TOTAL_STEPS, n));
-  document.querySelector?.('.setup-progress')?.setAttribute('aria-label', `Step ${step} of ${TOTAL_STEPS}`);
-  if ($('setup-step-label')) $('setup-step-label').textContent = `Step ${step} of ${TOTAL_STEPS}`;
-  const announcement = $('setup-step-announcement');
-  if (announcement) {
-    announcement.textContent = `Step ${step} of ${TOTAL_STEPS}`;
-  }
-  const heading = document.querySelector?.(`.setup-step[data-step="${step}"] h2`);
-  heading?.focus?.();}
+      step = Math.max(1, Math.min(TOTAL_STEPS, n));
+      const stepError = $('setup-step-error');
+      stepError.textContent = '';
+      stepError.style.display = 'none';
+      document.querySelectorAll('.setup-step').forEach((panel) => {
+        panel.classList.toggle('active', Number(panel.dataset.step) === step);
+      });
+      const announcement = $('setup-step-announcement');
+      if (announcement) announcement.textContent = `Step ${step} of ${TOTAL_STEPS}`;
+      document.querySelectorAll('.setup-prog-step').forEach((item) => {
+        const itemStep = Number(item.dataset.step);
+        item.classList.toggle('active', itemStep === step);
+        item.classList.toggle('done', itemStep < step);
+        if (itemStep === step) item.setAttribute('aria-current', 'step');
+        else item.removeAttribute('aria-current');
+      });
+      $('setup-prev-step').style.visibility = step === 1 ? 'hidden' : 'visible';
+      const heading = document.querySelector(`.setup-step[data-step="${step}"] h2`);
+      heading?.focus();
+      saveDraft();
+    }
+
+    function saveDraft() {
+      try {
+        sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
+          step,
+          role: $('setup-role').value,
+          company: $('setup-company').value,
+          jobDescription: $('setup-jd').value,
+          notes: $('setup-notes').value,
+          questionCount: count,
+          types: [...document.querySelectorAll('.setup-type-chip input:checked')].map(input => input.value),
+          generated,
+        }));
+      } catch (error) {
+        // Setup remains usable when storage is unavailable.
+      }
+    }
+
+    function restoreDraft() {
+      try {
+        const draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null');
+        if (!draft || typeof draft !== 'object') return;
+        $('setup-role').value = typeof draft.role === 'string' ? draft.role : '';
+        $('setup-company').value = typeof draft.company === 'string' ? draft.company : '';
+        $('setup-jd').value = typeof draft.jobDescription === 'string' ? draft.jobDescription : '';
+        $('setup-notes').value = typeof draft.notes === 'string' ? draft.notes : '';
+        count = Math.max(3, Math.min(30, Number(draft.questionCount) || 8));
+        $('setup-count').textContent = count;
+        const selected = new Set(Array.isArray(draft.types) ? draft.types : []);
+        document.querySelectorAll('.setup-type-chip input').forEach(input => {
+          input.checked = selected.has(input.value);
+        });
+        generated = Array.isArray(draft.generated) ? draft.generated : [];
+        if (generated.length) renderQuestions(generated);
+        step = Math.max(1, Math.min(TOTAL_STEPS, Number(draft.step) || 1));
+      } catch (error) {
+        try { sessionStorage.removeItem(DRAFT_KEY); } catch (storageError) {}
+      }
+    }
+
+    restoreDraft();
+    ['setup-role', 'setup-company', 'setup-jd', 'setup-notes'].forEach(id => {
+      $(id).addEventListener('input', saveDraft);
+    });
+    document.querySelectorAll('.setup-type-chip input').forEach(input => {
+      input.addEventListener('change', saveDraft);
+    });
     $('setup-next-step').addEventListener('click', () => {
       if (step === 2 && selectedTypes().length === 0) {
         const err = $('setup-step-error');
@@ -3539,13 +3610,13 @@ Clarity</div>
       $('setup-questions').replaceChildren();
       $('setup-start-btn').classList.remove('visible');
       $('setup-generate-btn').textContent = 'Generate Questions';
-      showStep(1);
+      showStep(step);
     });
 
     $('setup-back-btn').addEventListener('click', () => window.AdaptIQ_UI.showScreen('profile'));
 
-    $('setup-count-minus').addEventListener('click', () => { count = Math.max(3, count - 1); $('setup-count').textContent = count; });
-    $('setup-count-plus').addEventListener('click', () => { count = Math.min(30, count + 1); $('setup-count').textContent = count; });
+    $('setup-count-minus').addEventListener('click', () => { count = Math.max(3, count - 1); $('setup-count').textContent = count; saveDraft(); });
+    $('setup-count-plus').addEventListener('click', () => { count = Math.min(30, count + 1); $('setup-count').textContent = count; saveDraft(); });
 
     function selectedTypes() {
       return [...document.querySelectorAll('.setup-type-chip input:checked')].map(i => i.value);
@@ -3675,6 +3746,7 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
       }
 
       renderQuestions(generated);
+      saveDraft();
       btn.disabled = false;
       btn.textContent = 'Regenerate Questions';
     });
@@ -3683,6 +3755,7 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
       const startBtn = $('setup-start-btn');
       if (!generated.length || startBtn?.disabled) return;
       if (startBtn) startBtn.disabled = true;
+      try { sessionStorage.removeItem(DRAFT_KEY); } catch (error) {}
       window.QuestionManager?.setQuestions(generated);
       if (window.AdaptIQ_Walkthrough) {
         window.AdaptIQ_Walkthrough.startForPractice();
