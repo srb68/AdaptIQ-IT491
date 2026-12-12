@@ -10,13 +10,16 @@ Protected Flask endpoints use the `@clerk_required` decorator.
 ## Authentication flow
 
 1. The frontend uses Clerk's sign-up/sign-in components to create or authenticate
-   an account. Clerk retains the session in the browser and handles configured
-   verification and password-recovery flows.
+   an account. Clerk retains the session in the browser and handles email
+   verification, verification link expiry, single-use links, resend throttling,
+   and password-recovery flows. A trusted provider that confirms its email does
+   not need another verification email.
 2. Clerk issues an authenticated session token.
 3. The frontend sends the token to the Flask backend.
 4. Flask verifies the token using Clerk's Python SDK.
 5. Flask validates the user and session in PostgreSQL.
-6. The protected endpoint executes only if authorization succeeds.
+6. The protected endpoint executes only if authorization succeeds. The local
+   account is provisioned only after Clerk reports a verified primary email.
 
 ## Protecting Coaching Routes
 
@@ -54,6 +57,20 @@ coaching records. Routes must enforce ownership and authorization.
 The browser's application-tracker data is stored under a Clerk-user-specific
 local key; any server-side account or setup data must be queried using
 `g.user_id` and enforce ownership in the route/database query.
+
+## Email verification gate
+
+Every endpoint protected by `@clerk_required` requires a local account linked
+to a verified Clerk primary email. This currently covers `/api/auth/me`, both
+logout endpoints, organization permission lookups, and any future protected
+feature route. Configure new protected routes with `@clerk_required`.
+`/api/health` and `/api/rate-limit-demo` are public and do not expose account
+data.
+
+Configure Clerk webhooks for `user.created` and `user.updated`. Unverified
+creation events are acknowledged but do not provision an account; a verified
+update provisions it. Clerk's sign-up UI provides the resend action and the
+recovery step for expired or invalid verification links.
 
 ## Authentication Errors
 
