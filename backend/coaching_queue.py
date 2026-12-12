@@ -8,8 +8,11 @@ from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
-
 _IDEMPOTENCY_RETENTION_MS = 5 * 60 * 1000
+_PROBE_LEASE_MS = 60 * 1000
+_DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 3
+_DEFAULT_CIRCUIT_PAUSE_SECONDS = 30
+_DEFAULT_CIRCUIT_SLOW_RESPONSE_MS = 5000
 
 _CLOCK = """
 local function now_ms()
@@ -41,8 +44,15 @@ local function prune(waiting, running, now)
 end
 """
 
-_SUBMIT = _CLOCK + _STATUS + _PRUNE + """
-local waiting, running, job, data, quota = unpack(KEYS)
+_CIRCUIT_STATUS = """
+local function circuit_status(circuit)
+    local state = redis.call('HMGET', circuit, 'generation', 'blocked_until')
+    return state[1] or 'initial', tonumber(state[2] or '0')
+end
+"""
+
+_SUBMIT = _CLOCK + _STATUS + _PRUNE + _CIRCUIT_STATUS + """
+local waiting, running, job, data, quota, circuit = unpack(KEYS)
 local fingerprint, prompt, capacity, freshness, retention, quota_limit, quota_window = unpack(ARGV)
 local now = now_ms()
 
@@ -51,6 +61,9 @@ if existing then
     if existing ~= fingerprint then return {'conflict', 0} end
     return job_status(job, data, now)
 end
+
+local _, blocked_until = circuit_status(circuit)
+if blocked_until > now then return {'failed', 0} end
 
 local count = tonumber(redis.call('GET', quota) or '0')
 if count >= tonumber(quota_limit) then
@@ -75,8 +88,9 @@ end
 return {'pending', tonumber(freshness)}
 """
 
-_CLAIM = _CLOCK + _PRUNE + """
-local waiting, running = unpack(KEYS)
+_CLAIM = _CLOCK + _PRUNE + _CIRCUIT_STATUS + """
+local waiting, running, circuit = unpack(KEYS)
+local claim, probe_lease = unpack(ARGV)
 local now = now_ms()
 prune(waiting, running, now)
 local next_job = redis.call('ZRANGE', waiting, 0, 0, 'WITHSCORES')
@@ -89,25 +103,53 @@ redis.call('ZREM', waiting, job)
 redis.call('DEL', data)
 if not prompt or redis.call('HGET', job, 'state') ~= 'queued' then return nil end
 
+local generation, blocked_until = circuit_status(circuit)
+if blocked_until > now then
+    generation = ''
+elseif blocked_until > 0 then
+    -- The first claim after the pause becomes the sole recovery probe until its lease expires.
+    generation = claim
+    redis.call('HSET', circuit, 'generation', generation, 'blocked_until', now + tonumber(probe_lease))
+end
+
 -- A claim is never requeued. If a worker exits, the original deadline releases its slot.
-redis.call('HSET', job, 'state', 'running', 'claim', ARGV[1])
+redis.call('HSET', job, 'state', 'running', 'claim', claim)
 redis.call('ZADD', running, deadline, job)
-return {job, prompt, tonumber(deadline) - now}
+return {job, prompt, tonumber(deadline) - now, generation}
 """
 
-_FINISH = _CLOCK + """
-local job, data, running = unpack(KEYS)
+_FINISH = _CLOCK + _CIRCUIT_STATUS + """
+local function record_provider_health(circuit, now, generation, claim, health, threshold, pause)
+    local current, blocked_until = circuit_status(circuit)
+    if current ~= generation or (blocked_until > 0 and blocked_until <= now) then return end
+
+    if health == 'healthy' then
+        redis.call('HDEL', circuit, 'failures', 'blocked_until')
+    elseif blocked_until > 0 or redis.call('HINCRBY', circuit, 'failures', 1) >= threshold then
+        -- Changing the generation fences out results from calls already in flight.
+        redis.call('HSET', circuit, 'generation', claim .. ':paused', 'blocked_until', now + pause)
+    end
+end
+
+local job, data, running, circuit = unpack(KEYS)
+local claim, feedback, generation, health, threshold, pause = unpack(ARGV)
 local record = redis.call('HMGET', job, 'state', 'deadline', 'claim')
-if record[3] ~= ARGV[1] then return 'discarded' end
+if record[3] ~= claim then return 'discarded' end
+
+local now = now_ms()
+if generation ~= '' and health ~= '' then
+    record_provider_health(circuit, now, generation, claim, health, tonumber(threshold), tonumber(pause))
+end
+redis.call('HDEL', job, 'claim')
 redis.call('ZREM', running, job)
 if record[1] ~= 'running' then return 'discarded' end
-local remaining = tonumber(record[2]) - now_ms()
+local remaining = tonumber(record[2]) - now
 if remaining <= 0 then return 'discarded' end
 
-if ARGV[2] == '' then
+if feedback == '' then
     redis.call('HSET', job, 'state', 'failed')
 else
-    redis.call('SET', data, ARGV[2], 'PX', remaining)
+    redis.call('SET', data, feedback, 'PX', remaining)
     redis.call('HSET', job, 'state', 'completed')
 end
 return 'stored'
@@ -141,6 +183,7 @@ class ClaimedCoachingJob:
     system: str
     message: str
     remaining_ms: int
+    provider_generation: str
 
 
 def _positive_setting(name, default):
@@ -152,7 +195,10 @@ def _positive_setting(name, default):
 
 class CoachingQueue:
     def __init__(self, redis_client, *, capacity, freshness_seconds, quota_limit,
-                 quota_window_seconds, prefix="adaptiq:coaching"):
+                 quota_window_seconds, prefix="adaptiq:coaching", upstream_service="anthropic",
+                 circuit_failure_threshold=_DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+                 circuit_pause_seconds=_DEFAULT_CIRCUIT_PAUSE_SECONDS,
+                 circuit_slow_response_ms=_DEFAULT_CIRCUIT_SLOW_RESPONSE_MS):
         self.redis_client = redis_client
         self.capacity = capacity
         self.freshness_ms = freshness_seconds * 1000
@@ -161,6 +207,10 @@ class CoachingQueue:
         self.prefix = prefix
         self.waiting = f"{prefix}:waiting"
         self.running = f"{prefix}:running"
+        self.circuit = f"{prefix}:circuit:{upstream_service}"
+        self.circuit_failure_threshold = circuit_failure_threshold
+        self.circuit_pause_ms = circuit_pause_seconds * 1000
+        self.circuit_slow_response_ms = circuit_slow_response_ms
 
     @classmethod
     def from_env(cls):
@@ -180,6 +230,13 @@ class CoachingQueue:
             freshness_seconds=_positive_setting("COACHING_JOB_TTL_SECONDS", 45),
             quota_limit=_positive_setting("COACHING_RATE_LIMIT_COUNT", 10),
             quota_window_seconds=_positive_setting("COACHING_RATE_LIMIT_WINDOW_SECONDS", 60),
+            circuit_failure_threshold=_positive_setting(
+                "COACHING_CIRCUIT_FAILURE_THRESHOLD", _DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+            ),
+            circuit_pause_seconds=_positive_setting("COACHING_CIRCUIT_PAUSE_SECONDS", _DEFAULT_CIRCUIT_PAUSE_SECONDS),
+            circuit_slow_response_ms=_positive_setting(
+                "COACHING_CIRCUIT_SLOW_RESPONSE_MS", _DEFAULT_CIRCUIT_SLOW_RESPONSE_MS,
+            ),
         )
 
     def _job_key(self, identity):
@@ -195,7 +252,7 @@ class CoachingQueue:
         fingerprint = sha256(prompt.encode()).hexdigest()
         quota = f"{self.prefix}:quota:{identity.student_id}"
         return self.redis_client.eval(
-            _SUBMIT, 5, self.waiting, self.running, job, f"{job}:data", quota,
+            _SUBMIT, 6, self.waiting, self.running, job, f"{job}:data", quota, self.circuit,
             fingerprint, prompt, self.capacity, self.freshness_ms, _IDEMPOTENCY_RETENTION_MS,
             self.quota_limit, self.quota_window_ms,
         )
@@ -208,14 +265,19 @@ class CoachingQueue:
 
     def claim(self):
         claim_id = uuid4().hex
-        claimed = self.redis_client.eval(_CLAIM, 2, self.waiting, self.running, claim_id)
+        claimed = self.redis_client.eval(_CLAIM, 3, self.waiting, self.running, self.circuit, claim_id, _PROBE_LEASE_MS)
         if claimed is None:
             return None
-        job, prompt, remaining_ms = claimed
+        job, prompt, remaining_ms, generation = claimed
         system, message = json.loads(prompt)
-        return ClaimedCoachingJob(job, claim_id, system, message, remaining_ms)
+        return ClaimedCoachingJob(job, claim_id, system, message, remaining_ms, generation)
 
-    def finish(self, job, feedback):
+    def finish(self, job, feedback, *, provider_healthy=None):
+        health = ""
+        if provider_healthy is not None:
+            health = "healthy" if provider_healthy else "unhealthy"
         return self.redis_client.eval(
-            _FINISH, 3, job.key, f"{job.key}:data", self.running, job.claim_id, feedback or "",
+            _FINISH, 4, job.key, f"{job.key}:data", self.running, self.circuit,
+            job.claim_id, feedback or "", job.provider_generation, health,
+            self.circuit_failure_threshold, self.circuit_pause_ms,
         )

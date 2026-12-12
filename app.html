@@ -5768,6 +5768,9 @@ window.InterventionDispatcher = InterventionDispatcher;
 // 4. CLAUDE CLIENT
 // =========================================================
 const ClaudeClient = (() => {
+  const WAIT_LIMIT_MS = 1500;
+  const SLOW_FEEDBACK_MESSAGE = 'Feedback is taking a little longer. You can keep practicing.';
+  const UNAVAILABLE_MESSAGE = 'Coaching feedback is temporarily unavailable. You can keep practicing.';
   let apiKey = null;
   let interviewSessionId = null;
   let questionIndex = null;
@@ -5829,7 +5832,7 @@ const ClaudeClient = (() => {
     }
     if (feedback?.error?.code === 'COACHING_QUEUE_FULL') return 'Coaching is busy. Try again shortly.';
     if (response.status === 410) return 'That feedback expired. Ask again if you still need a tip.';
-    if (response.status === 503) return 'Coaching is temporarily unavailable. Try again shortly.';
+    if (response.status >= 500) return UNAVAILABLE_MESSAGE;
     return fallback;
   }
 
@@ -5845,16 +5848,25 @@ const ClaudeClient = (() => {
     activeRequest = request;
     let ownerSessionId;
     let cancelPath;
-    let timeout;
     const emit = text => {
       if (activeRequest === request && (!ownerSessionId || window.AdaptIQ_Auth?.session?.id === ownerSessionId)) {
         Bus.emit('intervention:trigger', { action: 'claude_response', message: text, done: true });
       }
     };
+    let waitLimitReached = false;
+    const waitLimit = setTimeout(() => {
+      waitLimitReached = true;
+      emit(SLOW_FEEDBACK_MESSAGE);
+    }, WAIT_LIMIT_MS);
+    let timeout = setTimeout(() => controller.abort(), 15000);
+    const aborted = new Promise((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+    });
+    const waitFor = promise => Promise.race([promise, aborted]);
 
     try {
-      await window.AdaptIQAuthReady;
-      if (controller.signal.aborted) return;
+      await waitFor(window.AdaptIQAuthReady);
+      controller.signal.throwIfAborted();
       ownerSessionId = window.AdaptIQ_Auth?.session?.id;
       if (!ownerSessionId) {
         emit(message);
@@ -5889,6 +5901,7 @@ const ClaudeClient = (() => {
       }
 
       const { authenticatedFetch } = window.AdaptIQ_API;
+      const fetchCoaching = (path, options) => waitFor(authenticatedFetch(path, options));
       const options = {
         sameOrigin: true,
         expectedSessionId: ownerSessionId,
@@ -5903,19 +5916,19 @@ const ClaudeClient = (() => {
       };
       const matchesRequest = feedback => feedback?.requestId === requestId && feedback.interviewSessionId === sessionId;
       cancelPath = statusPath;
-      timeout = setTimeout(() => controller.abort(), 15000);
+      if (!waitLimitReached) emit('Preparing feedback… You can keep practicing.');
       let response;
       try {
-        response = await authenticatedFetch('/api/v1/coaching', submitOptions);
+        response = await fetchCoaching('/api/v1/coaching', submitOptions);
       } catch (error) {
         if (error.name !== 'TypeError' || controller.signal.aborted) throw error;
         // The first POST may already have reached Flask. Reuse its request ID.
-        response = await authenticatedFetch('/api/v1/coaching', submitOptions);
+        response = await fetchCoaching('/api/v1/coaching', submitOptions);
       }
 
       let queued = false;
       while (response.status === 202) {
-        const feedback = await response.json();
+        const feedback = await waitFor(response.json());
         if (!matchesRequest(feedback) || feedback.status !== 'pending'
             || !Number.isFinite(feedback.expiresInMs) || feedback.expiresInMs <= 0) {
           throw new Error('Invalid pending coaching response');
@@ -5924,13 +5937,12 @@ const ClaudeClient = (() => {
           queued = true;
           clearTimeout(timeout);
           timeout = setTimeout(() => controller.abort(), feedback.expiresInMs + 3000);
-          emit('Preparing feedback… You can keep practicing.');
         }
         await waitToPoll(response, controller.signal);
-        response = await authenticatedFetch(statusPath, options);
+        response = await fetchCoaching(statusPath, options);
       }
 
-      const feedback = await response.json().catch(() => null);
+      const feedback = await waitFor(response.json()).catch(() => null);
       controller.signal.throwIfAborted();
       if (response.status === 200 && matchesRequest(feedback) && feedback.status === 'completed'
           && typeof feedback.text === 'string' && feedback.text.trim()) {
@@ -5939,14 +5951,15 @@ const ClaudeClient = (() => {
       } else {
         // An explicit rejection or terminal status leaves no pending work to cancel.
         if (!queued || [404, 410, 502].includes(response.status)) cancelPath = null;
-        emit(requestType === 'help' ? helpError(response, feedback, message) : message);
+        emit(requestType === 'intervention' ? message : helpError(response, feedback, message));
       }
     } catch (error) {
       if (error.name !== 'AbortError' && error.message !== 'SIGN_IN_REQUIRED') {
-        console.error('[ClaudeClient] Coaching request failed:', error);
+        console.error('[ClaudeClient] Coaching request failed.');
       }
-      emit(error.name === 'AbortError' && requestType === 'help' ? 'Coaching took too long. Try again if you still need a tip.' : message);
+      emit(requestType === 'intervention' || error.message === 'SIGN_IN_REQUIRED' ? message : UNAVAILABLE_MESSAGE);
     } finally {
+      clearTimeout(waitLimit);
       clearTimeout(timeout);
       if (activeRequest === request) activeRequest = null;
       if (cancelPath) {

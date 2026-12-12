@@ -23,14 +23,26 @@ function loadCoachingClient(respond) {
   const events = [];
   const requests = [];
   const authEvents = [];
+  const waitTimers = new Map();
   let nextRequest = 0;
   const window = { dispatchEvent(event) { authEvents.push(event); } };
   const start = interview.indexOf('const ClaudeClient =');
   const end = interview.indexOf('window.ClaudeClient = ClaudeClient;', start);
   const context = vm.createContext({
-    window, AbortController, AbortSignal, CustomEvent, clearTimeout,
+    window, AbortController, AbortSignal, CustomEvent,
     console: { error() {} },
-    setTimeout(callback, delay) { return setTimeout(callback, delay <= 2000 ? 0 : delay); },
+    setTimeout(callback, delay) {
+      if (delay === 1500) {
+        const timer = Symbol();
+        waitTimers.set(timer, callback);
+        return timer;
+      }
+      return setTimeout(callback, delay <= 2000 ? 0 : delay);
+    },
+    clearTimeout(timer) {
+      if (typeof timer === 'symbol') waitTimers.delete(timer);
+      else clearTimeout(timer);
+    },
     crypto: { randomUUID: () => `10000000-0000-4000-8000-${String(++nextRequest).padStart(12, '0')}` },
     Bus: { emit(type, feedback) { events.push({ type, ...feedback }); } },
     async fetch(url, options) {
@@ -45,6 +57,12 @@ function loadCoachingClient(respond) {
   client.startSession(interviewSessionId, 0);
   return {
     client, events, requests, authEvents, window,
+    reachWaitingLimit() {
+      const callbacks = [...waitTimers.values()];
+      waitTimers.clear();
+      callbacks.forEach(callback => callback());
+      return callbacks.length;
+    },
     signIn() {
       window.AdaptIQ_Auth = { session: { id: 'clerk-session', async getToken() { return 'clerk-session-token'; } } };
     },
@@ -58,11 +76,11 @@ function pendingResponse(body) {
   }, { status: 202, headers: { 'Retry-After': '2' } });
 }
 
-test('coaching shows pending feedback and polls a single authenticated job', async () => {
+test('coaching shows a pending status after 1.5 seconds and continues polling the job', async () => {
   const pollStarted = deferred();
   const pollResult = deferred();
   let payload;
-  const { client, events, requests, signIn } = loadCoachingClient(request => {
+  const { client, events, requests, signIn, reachWaitingLimit } = loadCoachingClient(request => {
     if (request.method === 'POST') {
       payload = JSON.parse(request.body);
       return pendingResponse(payload);
@@ -84,27 +102,62 @@ test('coaching shows pending feedback and polls a single authenticated job', asy
   assert.equal(requests[1].headers.Authorization, 'Bearer clerk-session-token');
   assert.equal(requests[1].url, `/api/v1/coaching/${interviewSessionId}/${payload.requestId}`);
   assert.match(events[0].message, /Preparing feedback.*keep practicing/);
+  assert.equal(reachWaitingLimit(), 1);
+  assert.equal(events[1].message, 'Feedback is taking a little longer. You can keep practicing.');
+  assert.equal(requests[1].signal.aborted, false);
   await client.generate(help);
   assert.equal(requests.length, 2);
+  assert.equal(events.length, 2);
 
   pollResult.resolve(Response.json({
     interviewSessionId, requestId: payload.requestId, status: 'completed', text: 'Use a specific example.',
   }));
   await work;
-  assert.equal(events[1].message, 'Use a specific example.');
+  assert.equal(events[2].message, 'Use a specific example.');
   assert.equal(requests.length, 2);
 });
 
-test('coaching handles quota, queue capacity, expiration and sign-in interruption', async () => {
+test('coaching releases the visible wait even when the initial submission is slow', async () => {
+  const postStarted = deferred();
+  const postResult = deferred();
+  let payload;
+  const { client, events, requests, signIn, reachWaitingLimit } = loadCoachingClient(request => {
+    if (request.method === 'POST') {
+      payload = JSON.parse(request.body);
+      postStarted.resolve();
+      return postResult.promise;
+    }
+    return Response.json({
+      interviewSessionId, requestId: payload.requestId, status: 'completed', text: 'Try a concrete example.',
+    });
+  });
+  signIn();
+  const work = client.generate(help);
+  await postStarted.promise;
+  assert.equal(events.length, 1);
+  assert.equal(reachWaitingLimit(), 1);
+  assert.equal(events.at(-1).message, 'Feedback is taking a little longer. You can keep practicing.');
+  assert.equal(requests[0].signal.aborted, false);
+
+  postResult.resolve(pendingResponse(payload));
+  await work;
+  assert.deepEqual(requests.map(request => request.method), ['POST', 'GET']);
+  assert.equal(events.length, 3);
+  assert.equal(events[2].message, 'Try a concrete example.');
+});
+
+test('coaching handles quota, queue capacity, expiration, provider failure and sign-in interruption', async () => {
   const responses = [
     () => new Response(null, { status: 429, headers: { 'Retry-After': '8' } }),
     () => Response.json({ error: { code: 'COACHING_QUEUE_FULL' } }, { status: 503 }),
     () => new Response(null, { status: 503 }),
     request => pendingResponse(JSON.parse(request.body)),
     () => new Response(null, { status: 410 }),
+    request => pendingResponse(JSON.parse(request.body)),
+    () => Response.json({ status: 'unavailable', error: { code: 'COACHING_PROVIDER_UNAVAILABLE' } }, { status: 502 }),
     () => Response.json({ sign_in_required: true, error: { code: 'SESSION_ACCESS_DENIED' } }, { status: 401 }),
   ];
-  const { client, events, authEvents, signIn } = loadCoachingClient(request => responses.shift()(request));
+  const { client, events, authEvents, signIn, reachWaitingLimit } = loadCoachingClient(request => responses.shift()(request));
   signIn();
   await client.generate(help);
   assert.match(events.pop().message, /coaching limit.*8 seconds/);
@@ -114,6 +167,9 @@ test('coaching handles quota, queue capacity, expiration and sign-in interruptio
   assert.match(events.pop().message, /temporarily unavailable/);
   await client.generate(help);
   assert.match(events.pop().message, /feedback expired/);
+  await client.generate(help);
+  assert.equal(events.pop().message, 'Coaching feedback is temporarily unavailable. You can keep practicing.');
+  assert.equal(reachWaitingLimit(), 0);
   await client.generate(help);
   assert.equal(authEvents[0].type, 'adaptiq:sign-in-required');
   assert.equal(authEvents[0].detail.code, 'SESSION_ACCESS_DENIED');
@@ -125,7 +181,7 @@ test('coaching retries with the same ID and cancels a job when the question chan
   const lateResult = deferred();
   const cancelled = deferred();
   let payload;
-  const { client, events, requests, signIn } = loadCoachingClient(request => {
+  const { client, events, requests, signIn, reachWaitingLimit } = loadCoachingClient(request => {
     if (request.method === 'DELETE') {
       cancelled.resolve();
       return new Response(null, { status: 204 });
@@ -151,6 +207,7 @@ test('coaching retries with the same ID and cancels a job when the question chan
   }));
   await work;
   await cancelled.promise;
+  assert.equal(reachWaitingLimit(), 0);
   assert.deepEqual(requests.map(request => request.method), ['POST', 'POST', 'GET', 'DELETE']);
   assert.equal(requests[3].url, requests[2].url);
   assert.equal(events.at(-1).message, 'Ask for a tip on this question.');

@@ -10,7 +10,6 @@ from redis.exceptions import RedisError
 
 from coaching_queue import CoachingQueue
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -30,12 +29,12 @@ def _feedback(client, api_key, job):
     response.raise_for_status()
     data = response.json()
     blocks = data.get("content") if isinstance(data, dict) else None
-    if not isinstance(blocks, list):
-        raise ValueError("Expected coaching content blocks")
-    text = "\n".join(
-        block["text"] for block in blocks
-        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
-    ).strip()
+    text = ""
+    if isinstance(blocks, list):
+        text = "\n".join(
+            block["text"] for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+        ).strip()
     if not text:
         raise ValueError("Provider returned no coaching text")
     return text[:3000]
@@ -46,24 +45,32 @@ def process_next(queue, client, api_key):
     if job is None:
         return False
     started_at = monotonic()
-    outcome = "completed"
+    feedback = None
+    outcome = "provider_paused"
     try:
-        feedback = _feedback(client, api_key, job)
+        if job.provider_generation:
+            feedback = _feedback(client, api_key, job)
+            outcome = "completed"
     except httpx.TimeoutException:
         outcome = "provider_timeout"
-        feedback = None
     except (httpx.HTTPError, ValueError):
         outcome = "provider_failed"
-        feedback = None
+
+    duration_ms = (monotonic() - started_at) * 1000
+    provider_healthy = None
+    if job.provider_generation:
+        provider_healthy = feedback is not None and duration_ms < queue.circuit_slow_response_ms
+        if outcome == "completed" and not provider_healthy:
+            outcome = "provider_slow"
 
     try:
-        if queue.finish(job, feedback) == "discarded":
+        if queue.finish(job, feedback, provider_healthy=provider_healthy) == "discarded":
             outcome = "discarded"
     except RedisError:
         outcome = "queue_unavailable"
         raise
     finally:
-        logger.info("Coaching job outcome=%s duration_ms=%d", outcome, round((monotonic() - started_at) * 1000))
+        logger.info("Coaching job outcome=%s duration_ms=%d", outcome, round(duration_ms))
     return True
 
 

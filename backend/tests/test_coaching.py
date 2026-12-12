@@ -4,6 +4,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -289,6 +290,107 @@ def test_provider_error_is_terminal_and_does_not_retry(make_app, make_queue, cap
     assert f"outcome={outcome} duration_ms=1750" in caplog.text
     assert body["transcript"] not in caplog.text
     assert provider_details not in caplog.text
+
+
+def test_circuit_counts_consecutive_errors_and_slow_responses(make_app, make_queue, monkeypatch):
+    queue = make_queue(circuit_failure_threshold=2, circuit_slow_response_ms=1000)
+    app = make_app(queue)
+    times = iter([0.0, 0.25, 1.0, 1.25, 2.0, 3.0, 4.0, 4.25])
+    monkeypatch.setattr("coaching_worker.monotonic", times.__next__)
+    good_content = {"content": [{"type": "text", "text": "Try an example."}]}
+    provider = Mock(side_effect=[
+        httpx.Response(503),
+        httpx.Response(200, json=good_content),
+        httpx.Response(200, json=good_content),
+        httpx.ReadTimeout("synthetic timeout"),
+    ])
+
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        for expected in (502, 200, 200, 502):
+            pending = post(app)
+            assert pending.status_code == 202
+            assert process_next(queue, client, "worker-test-key") is True
+            assert api(app, "GET", pending.headers["Location"]).status_code == expected
+
+    paused = post(app)
+    assert paused.status_code == 502
+    assert paused.json == {
+        "status": "unavailable",
+        "error": {
+            "code": "COACHING_PROVIDER_UNAVAILABLE",
+            "message": "Coaching feedback is temporarily unavailable.",
+        },
+    }
+    assert post(make_app(make_queue(upstream_service="other-service"))).status_code == 202
+
+
+def test_circuit_pauses_queued_jobs_and_limits_recovery_to_one_worker(make_app, make_queue):
+    queue, other_worker = (make_queue(circuit_failure_threshold=1, quota_limit=1) for _ in range(2))
+    app, other_app = make_app(queue), make_app(other_worker)
+    assert post(app, user="failed").status_code == 202
+    failed = queue.claim()
+    waiting = post(other_app, user="waiting")
+    assert waiting.status_code == 202
+    queue.finish(failed, None, provider_healthy=False)
+
+    body = help_request()
+    assert post(other_app, body, user="retrying").status_code == 502
+    never_call = httpx.MockTransport(Mock(side_effect=AssertionError("Provider should be paused")))
+    with httpx.Client(transport=never_call) as paused_client:
+        assert process_next(other_worker, paused_client, "worker-test-key") is True
+        assert api(other_app, "GET", waiting.headers["Location"], user="waiting").status_code == 502
+
+        queue.redis_client.hset(queue.circuit, "blocked_until", 1)
+        candidates = [(user, post(app, user=user).headers["Location"]) for user in ("first", "second")]
+        started, release = Event(), Event()
+
+        def probe(request):
+            started.set()
+            assert release.wait(5)
+            return httpx.Response(200, json={"content": [{"type": "text", "text": "Try an example."}]})
+
+        with httpx.Client(transport=httpx.MockTransport(probe)) as probe_client, ThreadPoolExecutor(1) as executor:
+            result = executor.submit(process_next, queue, probe_client, "worker-test-key")
+            try:
+                assert started.wait(5)
+                assert process_next(other_worker, paused_client, "worker-test-key") is True
+                assert post(other_app, body, user="retrying").status_code == 502
+            finally:
+                release.set()
+            assert result.result() is True
+            retry = post(other_app, body, user="retrying")
+            assert retry.status_code == 202
+            assert process_next(other_worker, probe_client, "worker-test-key") is True
+
+    results = [api(app, "GET", path, user=user).status_code for user, path in candidates]
+    assert sorted(results) == [200, 502]
+    assert api(other_app, "GET", retry.headers["Location"], user="retrying").status_code == 200
+
+
+def test_failed_probe_restarts_pause_and_stale_results_are_ignored(make_app, make_queue):
+    queue = make_queue(circuit_failure_threshold=1, circuit_pause_seconds=17)
+    app = make_app(queue)
+    assert post(app).status_code == 202
+    in_flight = queue.claim()
+    assert post(app).status_code == 202
+    queue.finish(queue.claim(), None, provider_healthy=False)
+
+    queue.redis_client.hset(queue.circuit, "blocked_until", 1)
+    assert post(app).status_code == 202
+    seconds, micros = queue.redis_client.time()
+    queue.finish(queue.claim(), None, provider_healthy=False)
+    assert post(app).status_code == 502
+    assert int(queue.redis_client.hget(queue.circuit, "blocked_until")) >= seconds * 1000 + micros // 1000 + 17000
+
+    queue.redis_client.hset(queue.circuit, "blocked_until", 1)
+    assert post(app).status_code == 202
+    expired_probe = queue.claim()
+    queue.redis_client.hset(queue.circuit, "blocked_until", 1)
+    assert post(app).status_code == 202
+    queue.finish(queue.claim(), "Recovered", provider_healthy=True)
+    queue.finish(in_flight, None, provider_healthy=False)
+    queue.finish(expired_probe, None, provider_healthy=False)
+    assert post(app).status_code == 202
 
 
 def test_late_worker_cannot_finish_a_new_claim_after_idempotency_record_expires(make_app, make_queue):
