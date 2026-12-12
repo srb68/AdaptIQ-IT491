@@ -13,6 +13,17 @@ session() {
   docker compose -p "adaptiq-$SLOT" exec -T backend python - "$1" <session.py
 }
 export SHA=$GITHUB_SHA SLOT=blue
+docker run --rm -i --entrypoint sh "adaptiq-backend:$SHA" -ec '
+  cd /tmp
+  mkdir adaptiq
+  cat >receive.sh
+  exec 8>adaptiq/deploy.lock
+  flock -n 8
+  status=0
+  sh receive.sh 8>&- </dev/null || status=$?
+  test "$status" = 75
+  echo "Concurrent deployment rejected before extraction"
+' <receive.sh
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(<password)
 bash rollout.sh "$SHA"
@@ -22,6 +33,43 @@ export SLOT=green
 after=$(session resume)
 [[ -n $before && $before == "$after" ]]
 echo "Active session, user and absolute expiry preserved"
+for service in frontend backend; do
+  id=$(docker compose -p "adaptiq-$SLOT" ps -q "$service")
+  [[ $(docker inspect -f '{{.Config.Image}}' "$id") == "adaptiq-$service:$SHA" ]]
+done
+echo "Both running images have the commit tag"
+
+check_green() {
+  for attempt in {1..15}; do
+    if curl -fsS -D headers http://127.0.0.1:8080/api/health | grep -q '"status":"ok"' &&
+       grep -qi "^X-Release: $SHA" headers && grep -qi '^X-Slot: green' headers; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+check_green
+
+# Reject the real HTTP response only after the proxy has switched to blue.
+mkdir probes
+cat >probes/curl <<'EOF'
+#!/usr/bin/env bash
+"$REAL_CURL" "$@" || exit 1
+if grep -qi '^X-Slot: blue' headers; then
+  echo "Rejected blue response" >&2
+  exit 1
+fi
+EOF
+chmod +x probes/curl
+if REAL_CURL=$(command -v curl) PATH="$PWD/probes:$PATH" bash rollout.sh "$SHA" >rollback.log 2>&1; then
+  echo "Expected a failed health check"
+  exit 1
+fi
+grep -q 'Rejected blue response' rollback.log
+check_green
+[[ $(session resume) == "$before" ]]
+echo "Health failure restored green with the original session"
 
 # Simulate an unknown schema revision on the disposable database.
 docker exec adaptiq-db psql -U adaptiq -v ON_ERROR_STOP=1 \
@@ -31,5 +79,5 @@ if bash rollout.sh "$SHA" >failure.log 2>&1; then
   exit 1
 fi
 grep -F unknown_revision failure.log
-curl -fsS -D headers http://127.0.0.1:8080/api/health
-grep -i '^X-Slot: green' headers
+check_green
+echo "Migration failure left green serving traffic"
