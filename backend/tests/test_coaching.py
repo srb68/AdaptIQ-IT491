@@ -4,7 +4,8 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from threading import Event
+from math import ceil
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -17,6 +18,8 @@ from redis.exceptions import ConnectionError
 from app import create_app
 from coaching_queue import CoachingQueue
 from coaching_worker import process_next
+
+SIMULATED_STUDENTS = tuple(f"student-{number}" for number in range(1, 9))
 
 
 def help_request(**extra):
@@ -37,6 +40,22 @@ def api(app, method, path, body=None, *, user="student", clerk_session="session-
 
 def post(app, body=None, **auth):
     return api(app, "POST", "/api/v1/coaching", body if body is not None else help_request(), **auth)
+
+
+def post_together(apps, submissions, **auth):
+    ready = Barrier(len(submissions), timeout=10)
+
+    def submit(index, submission):
+        student, body = submission
+        ready.wait()
+        return post(apps[index % len(apps)], body, user=student, **auth)
+
+    with ThreadPoolExecutor(max_workers=len(submissions)) as workers:
+        return list(workers.map(submit, range(len(submissions)), submissions))
+
+
+def feedback_response(text):
+    return httpx.Response(200, json={"content": [{"type": "text", "text": text}]})
 
 
 def wait_until(condition):
@@ -412,3 +431,153 @@ def test_late_worker_cannot_finish_a_new_claim_after_idempotency_record_expires(
     assert post(app, user="other-student").status_code == 503
     queue.finish(replacement, "Current feedback")
     assert api(app, "GET", path).json["text"] == "Current feedback"
+
+
+def test_simultaneous_students_are_rate_limited_per_student_across_sessions(make_app, make_queue):
+    window_seconds = 30
+    apps = [make_app(make_queue(quota_limit=2, quota_window_seconds=window_seconds)) for _ in range(2)]
+    busy_student, *other_students = SIMULATED_STUDENTS
+
+    started_at = time.monotonic()
+    assert post(apps[0], user=busy_student).status_code == 202
+    submissions = [(student, help_request()) for student in (busy_student, busy_student, *other_students)]
+    responses = post_together(apps, submissions, clerk_session="session-2")
+    elapsed_seconds = ceil(time.monotonic() - started_at)
+
+    at_limit, over_limit = sorted(responses[:2], key=lambda response: response.status_code)
+    assert at_limit.status_code == 202
+    assert over_limit.status_code == 429
+    assert over_limit.json == {
+        "error": {"code": "COACHING_RATE_LIMITED", "message": "Coaching request limit reached."},
+    }
+    retry_after = int(over_limit.headers["Retry-After"])
+    assert max(1, window_seconds - elapsed_seconds) <= retry_after <= window_seconds
+    assert [response.status_code for response in responses[2:]] == [202] * len(other_students)
+
+
+def test_simultaneous_students_can_poll_and_retry_when_the_queue_is_full(make_app, make_queue):
+    settings = {"capacity": 2, "quota_limit": 1}
+    apps = [make_app(make_queue(**settings)) for _ in range(2)]
+    worker_queues = [make_queue(**settings) for _ in range(2)]
+    shared_ids = help_request()
+    submissions = [
+        (student, {**shared_ids, "questionText": f"How should {student} prepare?"})
+        for student in SIMULATED_STUDENTS
+    ]
+    active = submissions[:2]
+    accepted = post_together(apps, active)
+    assert [response.status_code for response in accepted] == [202, 202]
+    location = accepted[0].headers["Location"]
+    assert accepted[1].headers["Location"] == location
+
+    provider_started = Barrier(3, timeout=10)
+    release_provider = Event()
+
+    def anthropic(request):
+        provider_started.wait()
+        assert release_provider.wait(10)
+        prompt = json.loads(request.content)["messages"][0]["content"]
+        return feedback_response(prompt)
+
+    with httpx.Client(transport=httpx.MockTransport(anthropic)) as client, ThreadPoolExecutor(2) as workers:
+        claimed = [workers.submit(process_next, queue, client, "worker-test-key") for queue in worker_queues]
+        try:
+            provider_started.wait()
+            for student, _ in active:
+                pending = api(apps[1], "GET", location, user=student)
+                assert pending.status_code == 202
+                assert pending.json["message"] == "Feedback is taking a little longer. You can keep practicing."
+                assert pending.headers["Retry-After"] == "2"
+
+            responses = post_together(apps, submissions)
+            for duplicate in responses[:2]:
+                assert duplicate.status_code == 202
+                assert duplicate.headers["Location"] == location
+            for rejected in responses[2:]:
+                assert rejected.status_code == 503
+                assert rejected.json["status"] == "unavailable"
+                assert rejected.json["error"]["code"] == "COACHING_QUEUE_FULL"
+                assert int(rejected.headers["Retry-After"]) > 0
+        finally:
+            release_provider.set()
+        assert all(job.result(timeout=10) for job in claimed)
+        assert process_next(worker_queues[0], client, "worker-test-key") is False
+
+    for student, _ in active:
+        completed = api(apps[0], "GET", location, user=student)
+        assert completed.status_code == 200
+        assert completed.json["status"] == "completed"
+        for owner, body in active:
+            assert (body["questionText"] in completed.json["text"]) == (owner == student)
+
+    rejected_student, rejected_body = submissions[2]
+    assert api(apps[1], "GET", location, user=rejected_student).status_code == 404
+    assert post(apps[1], rejected_body, user=rejected_student).status_code == 202
+
+
+def test_simultaneous_students_get_ai_fallback_and_recover_after_the_pause(make_app, make_queue, monkeypatch):
+    queues = [make_queue(circuit_failure_threshold=2, circuit_slow_response_ms=1000) for _ in range(2)]
+    apps = [make_app(queue) for queue in queues]
+    initial_jobs = [(student, help_request()) for student in SIMULATED_STUDENTS]
+    accepted = post_together(apps, initial_jobs)
+    assert all(response.status_code == 202 for response in accepted)
+
+    now = 0.0
+    monkeypatch.setattr("coaching_worker.monotonic", lambda: now)
+    outage = iter([(2.0, 200), (0.25, 503)])
+
+    def anthropic(request):
+        nonlocal now
+        duration, status = next(outage, (0.25, 200))
+        now += duration
+        if status == 503:
+            return httpx.Response(503)
+        return feedback_response("Use a concrete example.")
+
+    provider = Mock(side_effect=anthropic)
+    retry_jobs = [(student, help_request()) for student in SIMULATED_STUDENTS]
+    fallback = {
+        "status": "unavailable",
+        "error": {
+            "code": "COACHING_PROVIDER_UNAVAILABLE",
+            "message": "Coaching feedback is temporarily unavailable.",
+        },
+    }
+
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        for queue in queues:
+            assert process_next(queue, client, "worker-test-key") is True
+
+        for rejected in post_together(apps, retry_jobs):
+            assert rejected.status_code == 502
+            assert rejected.json == fallback
+        for _ in accepted[2:]:
+            assert process_next(queues[1], client, "worker-test-key") is True
+        assert provider.call_count == 2
+
+        results = [
+            api(apps[0], "GET", response.headers["Location"], user=student)
+            for (student, _), response in zip(initial_jobs, accepted, strict=True)
+        ]
+        assert sorted(response.status_code for response in results) == [200] + [502] * (len(initial_jobs) - 1)
+        assert all(response.json == fallback for response in results if response.status_code == 502)
+
+        # Simulate expiration of the shared pause before the first recovery request.
+        queues[0].redis_client.hset(queues[0].circuit, "blocked_until", 1)
+        probe_student, probe_body = retry_jobs[0]
+        probe = post(apps[1], probe_body, user=probe_student)
+        assert probe.status_code == 202
+        assert process_next(queues[1], client, "worker-test-key") is True
+        assert provider.call_count == 3
+
+        resumed = post_together(apps, retry_jobs)
+        assert resumed[0].status_code == 200
+        assert resumed[0].json["text"] == "Use a concrete example."
+        for response in resumed[1:]:
+            assert response.status_code == 202
+            assert process_next(queues[0], client, "worker-test-key") is True
+        for (student, _), response in zip(retry_jobs[1:], resumed[1:], strict=True):
+            result = api(apps[1], "GET", response.headers["Location"], user=student)
+            assert result.status_code == 200
+            assert result.json["text"] == "Use a concrete example."
+        assert provider.call_count == len(initial_jobs) + 2

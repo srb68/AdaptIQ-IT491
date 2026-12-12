@@ -90,6 +90,42 @@ test('keeps sessions separate when a timer is delayed, a session ends, or a tab 
   assert.equal(time.timers.size, 0);
 });
 
+test('keeps audio and gaze batches separate for eight simultaneous interviews', () => {
+  const time = clock(100);
+  const output = [];
+  const sessions = Array.from({ length: 8 }, (_, index) => {
+    const sessionId = `interview-${index + 1}`;
+    const startedAt = index * 10;
+    const value = (index + 1) * 10;
+    const telemetry = createTelemetryBatcher(sessionId, startedAt, batch => output.push(batch), time.options);
+    return { sessionId, startedAt, value, telemetry };
+  });
+
+  for (const { value, telemetry } of sessions) {
+    telemetry.addAudio({ ves: value + 4, pvs: value + 1, silr: value + 2, sr: value + 3 });
+    telemetry.addGaze({ gds: value, osr: value + 2 });
+  }
+  time.at(450);
+  for (const { value, telemetry } of [...sessions].reverse()) {
+    telemetry.addAudio({ ves: value, pvs: value + 5, silr: value + 6, sr: value + 7 });
+    telemetry.addGaze({ gds: value + 4, osr: value + 6, x: value, y: value + 1 });
+  }
+  assert.deepEqual(output, []);
+  const timers = [...time.timers.values()].sort((a, b) => a.due - b.due);
+  assert.deepEqual(timers.map(({ due }) => due), sessions.map(({ startedAt }) => startedAt + 500));
+  for (const timer of timers) {
+    time.at(timer.due);
+    timer.callback();
+  }
+
+  assert.deepEqual(output, sessions.map(({ sessionId, value }) => ({
+    sessionId, startMs: 0, endMs: 500, partial: false,
+    audio: { samples: 2, ves: value + 4, pvs: value + 5, silr: value + 6, sr: value + 7 },
+    gaze: { samples: 2, gds: value + 2, osr: value + 4, x: value, y: value + 1 },
+  })));
+  assert.equal(time.timers.size, 0);
+});
+
 test('the live detector updates from batches and requests coaching only for a sustained flag', () => {
   const interview = fs.readFileSync(path.join(__dirname, '..', 'app.html'), 'utf8');
   const detectorStart = interview.indexOf('const AnomalyDetector =');
