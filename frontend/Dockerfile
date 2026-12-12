@@ -7,6 +7,8 @@ WORKDIR /app
 COPY package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY . . 
+ARG VITE_API_BASE_URL
+ARG VITE_CLERK_PUBLISHABLE_KEY
 RUN npm run build
 
 #Stage 2: Serve React app on Frontend
