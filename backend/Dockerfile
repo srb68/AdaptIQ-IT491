@@ -14,6 +14,7 @@ FROM python:3.14-slim
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1
 ENV PATH="/opt/venv/bin:$PATH"
+ENV PYTHONPATH=/app/backend
 RUN useradd --system --create-home --user-group backendappuser
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /app /app/backend
