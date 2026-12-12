@@ -8,6 +8,7 @@ const createSpeakingPace = require('../speaking-pace.js');
 const readPage = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const homepage = readPage('index.html');
 const interview = readPage('app.html');
+const onboardingDashboard = readPage('onboarding-dashboard.html');
 
 function pageElements() {
   const elements = new Map();
@@ -122,6 +123,31 @@ test('the interview studio has an accessible, reopenable first-practice walkthro
   assert.match(interview, /event\.key === 'Escape'/);
   assert.match(interview, /event\.shiftKey && document\.activeElement === first/);
   assert.match(interview, /window\.AdaptIQ_UI\.startSession\(\)/);
+});
+
+test('supervisor dashboard script parses and renders only pseudonymous progress fields', () => {
+  const scripts = [...onboardingDashboard.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)];
+  assert.ok(scripts.length > 0);
+  scripts.forEach(([, source]) => { if (source.trim()) new Function(source); });
+  for (const field of ['tester_id', 'cohort_id', 'onboarding_status', 'last_activity_at']) {
+    assert.match(onboardingDashboard, new RegExp(field));
+  }
+  assert.match(onboardingDashboard, /onboarding-progress\/organizations/);
+  assert.match(onboardingDashboard, /onboarding-progress\/\$\{record\.tester_id\}/);
+});
+
+test('tester progress tracking shows a notice before submitting consented milestones', () => {
+  const marker = 'const params = new URLSearchParams(window.location.search);';
+  const scriptStart = interview.indexOf(marker);
+  const start = interview.lastIndexOf('<script>', scriptStart) + '<script>'.length;
+  const end = interview.indexOf('</script>', scriptStart);
+  assert.notEqual(scriptStart, -1);
+  new Function(interview.slice(start, end));
+  assert.match(interview, /id="onboarding-progress-notice"[^>]*role="dialog"[^>]*aria-modal="true"/);
+  assert.match(interview, /notice_acknowledged: true/);
+  assert.match(interview, /setup_started/);
+  assert.match(interview, /walkthrough_skipped/);
+  assert.match(interview, /Continue without tracking/);
 });
 
 test('the guest setup generates built-in questions and starts the dashboard without an API key', async () => {
