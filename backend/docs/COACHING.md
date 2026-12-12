@@ -1,6 +1,6 @@
 # Coaching API
 
-`POST /api/v1/coaching` streams coaching feedback for a signed-in student. It uses the same Clerk and PostgreSQL identity checks as `/api/auth/me`. Help requests, automatic in-session tips, and feedback on coding results share one quota per student.
+`POST /api/v1/coaching` queues feedback for a signed-in student and returns `202 Accepted` while a separate worker prepares it. Help requests, automatic in-session tips, and feedback on coding results use the same queue and share one quota per student. Guest practice uses built-in tips.
 
 ## Local setup
 
@@ -8,21 +8,59 @@ Set up Clerk and PostgreSQL using [the Clerk setup guide](../../CLERK_SETUP.md).
 
 | Variable | Purpose |
 | --- | --- |
-| `REDIS_URL` | Redis connection shared by all Flask workers, for example `redis://127.0.0.1:6379/0`. |
+| `REDIS_URL` | Redis connection shared by the Flask processes and the coaching worker, for example `redis://127.0.0.1:6379/0`. |
 | `COACHING_RATE_LIMIT_COUNT` | Positive integer. Defaults to 10 admitted requests per student. |
 | `COACHING_RATE_LIMIT_WINDOW_SECONDS` | Positive integer. Defaults to 60 seconds. |
-| `ANTHROPIC_API_KEY` | Server-side key used by Flask for in-session coaching. |
+| `COACHING_QUEUE_LIMIT` | Maximum total waiting and claimed requests across students. Defaults to 50. |
+| `COACHING_JOB_TTL_SECONDS` | How long each job and its feedback stay useful after admission. Defaults to 45 seconds. |
+| `ANTHROPIC_API_KEY` | Server-side key used by the worker. Flask checks that the key is configured before admitting a job. |
 
-Start Flask on port 5000 from `backend` with `python -m flask --app app:create_app run`. From the repository root, run `python -B local_server.py` and open `http://localhost:8000`. The preview server forwards the coaching route to Flask. Use `--api-port` if Flask uses a different port. Deployed frontends should forward the same path to Flask and allow streaming through their reverse proxy.
+Start Redis, then run these commands in separate terminals from `backend`.
 
-## Request and quota behavior
+```powershell
+python -m flask --app app:create_app run
+python -m coaching_worker
+```
 
-Send JSON with `requestType` set to `help`, `intervention`, or `sandbox_feedback`, plus the relevant context. Help uses `questionText`. Interventions use `flagType` and an optional `ces` score. Coding feedback uses `sandboxResult` with `passed` and `total`, and optional `timeComplexity` and `spaceComplexity`. Any request can include `profileId` and a list of supported `weaknesses`. Help and interventions can include a bounded transcript and resume excerpt. The body limit is 16 KiB. Successful responses use `text/event-stream`.
+From the repository root, run `python -B local_server.py` and open `http://localhost:8000`. The preview forwards coaching submissions, status checks, and cancellations to Flask. Use `--api-port` if Flask uses a different port. In deployment, run the worker as a separate process with the same Redis configuration, and proxy `/api/v1/coaching` and its job paths to Flask.
 
-The first admitted request starts the Redis window. Admitted requests count even if Anthropic subsequently fails. When the student reaches the limit, Flask returns `429` and a `Retry-After` header without contacting Anthropic. The window expiration makes the full quota available again. Redis stores the student's quota counter and its expiration.
+## Submit and retrieve feedback
 
-If Redis is unavailable, Flask returns `503` with `COACHING_QUOTA_UNAVAILABLE` and skips Anthropic. A missing Redis URL or Anthropic key returns `503` with `COACHING_NOT_CONFIGURED`. When Redis becomes available again, Flask resumes checking the counters Redis holds. Guest practice still uses built-in coaching messages.
+Authenticate submission, polling, and cancellation with a token from the same Clerk sign-in session. Flask verifies the Clerk and PostgreSQL identity for each request. A job belongs to the authenticated student, their Clerk session, and the interview UUID. A different student, Clerk session, or interview gets `404` when looking up that job.
 
-## Verify the quota
+Send JSON to `POST /api/v1/coaching` with two UUIDs. Generate `interviewSessionId` once when the interview starts. Generate `requestId` once per logical request and reuse it with the same coaching context if the submission has to be retried.
 
-With the backend dependencies and `pytest` installed, set `TEST_REDIS_URL` to an isolated Redis instance and run `python -m pytest tests/test_coaching.py -q` from `backend`. The suite simulates Clerk and Anthropic. The Redis integration test sends concurrent requests through two Flask app instances and verifies the shared limit, independent student quotas, and expiration.
+```json
+{
+  "interviewSessionId": "cd96c8cd-4005-4851-a468-b23624c8898b",
+  "requestId": "0caf564c-5373-4f31-b7ae-0e67c673784d",
+  "requestType": "help",
+  "questionText": "Tell me about a project."
+}
+```
+
+`help` uses `questionText`. `intervention` uses `flagType` and an optional `ces` score. `sandbox_feedback` uses `sandboxResult` with `passed` and `total` plus optional `timeComplexity` and `spaceComplexity`. All types accept `profileId` and `weaknesses`. Help and intervention requests can also include a bounded `transcript` and `resumeExcerpt`. The body limit is 16 KiB.
+
+For `202`, the response body has `status: "pending"`, `interviewSessionId`, `requestId`, and `expiresInMs`. Poll the relative path in `Location` using an authenticated `GET` after the number of seconds in `Retry-After`. The path is `/api/v1/coaching/{interviewSessionId}/{requestId}`. The job can be waiting or claimed while the status is pending. A completed job returns `200` with `status: "completed"`, both IDs, and `text`. An identical retry of the original POST returns the same job's status or outcome. Reusing an ID with different coaching context returns `409` with `COACHING_REQUEST_CONFLICT`.
+
+| Outcome | HTTP response |
+| --- | --- |
+| Student quota reached | `429 COACHING_RATE_LIMITED` with `Retry-After`. |
+| Queue full | `503 COACHING_QUEUE_FULL` with `Retry-After`. The job was declined and the student's quota was preserved. |
+| Redis unavailable | `503 COACHING_QUEUE_UNAVAILABLE`. Flask cannot admit or retrieve jobs while Redis is unavailable. |
+| Redis URL or worker key missing at submission | `503 COACHING_NOT_CONFIGURED`. |
+| Provider request failed | `502 COACHING_PROVIDER_UNAVAILABLE`. The worker treats this as terminal. |
+| Feedback expired or was cancelled | `410 COACHING_REQUEST_EXPIRED`. Stop polling. |
+| Job missing or owned by another student, Clerk session, or interview | `404 COACHING_REQUEST_NOT_FOUND`. |
+
+## Capacity and freshness
+
+Redis atomically checks the request ID, the student's quota, and available capacity before enqueueing. An admitted job spends one request even if it later fails, expires, or is cancelled. Polling and duplicate submissions are free. The first admitted request starts the quota window.
+
+Jobs expire at the original deadline, including completed results. The worker skips expired waiting jobs and discards results that arrive too late. On a question change or interview end, the browser stops polling, ignores late replies, and attempts `DELETE` on the job path. An owner cancellation returns `204` and immediately discards queued input or completed feedback. A worker that already claimed a job can finish its provider request, and the result is discarded. That claim occupies its slot until the worker finishes or the original deadline expires.
+
+Each claim is processed at most once. If a worker exits after claiming a job, it stays pending until its original deadline, when the slot becomes available again. Redis removes the prompt on claim, cancellation, or expiration. The job retains its request fingerprint and state for five minutes after the deadline so an expired retry can return `410` without starting the work again. Once that record expires, the old job is unknown. The browser uses a fresh request ID when the student explicitly asks for a new tip.
+
+## Run the queue tests
+
+Set `TEST_REDIS_URL` to a test Redis instance and run `python -m pytest tests/test_coaching.py -q` from `backend`. The suite uses Redis for the queue and quota, with simulated Clerk identities and Anthropic responses. It covers concurrent admission and claiming, isolation by student and session, capacity, cancellation, expiry, and worker failures.

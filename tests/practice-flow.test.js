@@ -10,50 +10,168 @@ const readPage = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8
 const homepage = readPage('index.html');
 const interview = readPage('app.html');
 
-test('in-session coaching authenticates through Flask and handles streaming and rate limits', async () => {
+const interviewSessionId = '00000000-0000-4000-8000-000000000001';
+const help = { requestType: 'help', questionText: 'Tell me about a project.', message: 'Built-in tip.' };
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function loadCoachingClient(respond) {
   const events = [];
   const requests = [];
   const authEvents = [];
-  const responses = [
-    new Response('data: {"type":"content_block_delta","delta":{"text":"Use a specific example."}}\n\n'),
-    new Response(null, { status: 429, headers: { 'Retry-After': '8' } }),
-    new Response(null, { status: 503 }),
-    Response.json({ sign_in_required: true, error: { code: 'SESSION_ACCESS_DENIED' } }, { status: 401 }),
-  ];
+  let nextRequest = 0;
   const window = { dispatchEvent(event) { authEvents.push(event); } };
   const start = interview.indexOf('const ClaudeClient =');
   const end = interview.indexOf('window.ClaudeClient = ClaudeClient;', start);
   const context = vm.createContext({
-    window, AbortController, CustomEvent, TextDecoder, setTimeout, clearTimeout, console,
+    window, AbortController, AbortSignal, CustomEvent, clearTimeout,
+    console: { error() {} },
+    setTimeout(callback, delay) { return setTimeout(callback, delay <= 2000 ? 0 : delay); },
+    crypto: { randomUUID: () => `10000000-0000-4000-8000-${String(++nextRequest).padStart(12, '0')}` },
     Bus: { emit(type, feedback) { events.push({ type, ...feedback }); } },
     async fetch(url, options) {
-      requests.push({ url, ...options });
-      return responses.shift();
+      const request = { url, ...options, method: options.method || 'GET' };
+      requests.push(request);
+      return respond(request);
     },
   });
   vm.runInContext(readPage('api-client.js'), context);
   vm.runInContext(interview.slice(start, end) + 'window.ClaudeClient = ClaudeClient;', context);
-  const help = { requestType: 'help', questionText: 'Tell me about a project.', message: 'Built-in tip.' };
-  await window.ClaudeClient.generate(help);
+  const client = window.ClaudeClient;
+  client.startSession(interviewSessionId, 0);
+  return {
+    client, events, requests, authEvents, window,
+    signIn() {
+      window.AdaptIQ_Auth = { session: { id: 'clerk-session', async getToken() { return 'clerk-session-token'; } } };
+    },
+  };
+}
+
+function pendingResponse(body) {
+  return Response.json({
+    interviewSessionId: body.interviewSessionId, requestId: body.requestId,
+    status: 'pending', expiresInMs: 45000,
+  }, { status: 202, headers: { 'Retry-After': '2' } });
+}
+
+test('coaching shows pending feedback and polls a single authenticated job', async () => {
+  const pollStarted = deferred();
+  const pollResult = deferred();
+  let payload;
+  const { client, events, requests, signIn } = loadCoachingClient(request => {
+    if (request.method === 'POST') {
+      payload = JSON.parse(request.body);
+      return pendingResponse(payload);
+    }
+    pollStarted.resolve();
+    return pollResult.promise;
+  });
+  await client.generate(help);
   assert.equal(requests.length, 0);
   assert.equal(events.pop().message, 'Built-in tip.');
 
-  window.AdaptIQ_Auth = { session: { async getToken() { return 'clerk-session-token'; } } };
-  await window.ClaudeClient.generate(help);
+  signIn();
+  const work = client.generate(help);
+  await pollStarted.promise;
   assert.equal(requests[0].url, '/api/v1/coaching');
   assert.equal(requests[0].headers.Authorization, 'Bearer clerk-session-token');
-  assert.equal(JSON.parse(requests[0].body).questionText, help.questionText);
-  assert.equal(events[0].chunk, 'Use a specific example.');
-  assert.equal(events[1].done, true);
+  assert.equal(payload.interviewSessionId, interviewSessionId);
+  assert.equal(payload.questionText, help.questionText);
+  assert.equal(requests[1].headers.Authorization, 'Bearer clerk-session-token');
+  assert.equal(requests[1].url, `/api/v1/coaching/${interviewSessionId}/${payload.requestId}`);
+  assert.match(events[0].message, /Preparing feedback.*keep practicing/);
+  await client.generate(help);
+  assert.equal(requests.length, 2);
 
-  await window.ClaudeClient.generate(help);
-  assert.match(events[2].message, /coaching limit.*8 seconds/);
-  await window.ClaudeClient.generate(help);
-  assert.match(events[3].message, /temporarily unavailable/);
-  await window.ClaudeClient.generate(help);
+  pollResult.resolve(Response.json({
+    interviewSessionId, requestId: payload.requestId, status: 'completed', text: 'Use a specific example.',
+  }));
+  await work;
+  assert.equal(events[1].message, 'Use a specific example.');
+  assert.equal(requests.length, 2);
+});
+
+test('coaching handles quota, queue capacity, expiration and sign-in interruption', async () => {
+  const responses = [
+    () => new Response(null, { status: 429, headers: { 'Retry-After': '8' } }),
+    () => Response.json({ error: { code: 'COACHING_QUEUE_FULL' } }, { status: 503 }),
+    () => new Response(null, { status: 503 }),
+    request => pendingResponse(JSON.parse(request.body)),
+    () => new Response(null, { status: 410 }),
+    () => Response.json({ sign_in_required: true, error: { code: 'SESSION_ACCESS_DENIED' } }, { status: 401 }),
+  ];
+  const { client, events, authEvents, signIn } = loadCoachingClient(request => responses.shift()(request));
+  signIn();
+  await client.generate(help);
+  assert.match(events.pop().message, /coaching limit.*8 seconds/);
+  await client.generate(help);
+  assert.match(events.pop().message, /coaching is busy/i);
+  await client.generate(help);
+  assert.match(events.pop().message, /temporarily unavailable/);
+  await client.generate(help);
+  assert.match(events.pop().message, /feedback expired/);
+  await client.generate(help);
   assert.equal(authEvents[0].type, 'adaptiq:sign-in-required');
   assert.equal(authEvents[0].detail.code, 'SESSION_ACCESS_DENIED');
-  assert.equal(events[4].message, 'Built-in tip.');
+  assert.equal(events.pop().message, 'Built-in tip.');
+});
+
+test('coaching retries with the same ID and cancels a job when the question changes', async () => {
+  const pollStarted = deferred();
+  const lateResult = deferred();
+  const cancelled = deferred();
+  let payload;
+  const { client, events, requests, signIn } = loadCoachingClient(request => {
+    if (request.method === 'DELETE') {
+      cancelled.resolve();
+      return new Response(null, { status: 204 });
+    }
+    if (request.method === 'POST') {
+      if (!payload) {
+        payload = JSON.parse(request.body);
+        throw new TypeError('Connection interrupted after submit');
+      }
+      return pendingResponse(payload);
+    }
+    pollStarted.resolve();
+    return lateResult.promise;
+  });
+  signIn();
+  const work = client.generate(help);
+  await pollStarted.promise;
+  assert.equal(requests[0].body, requests[1].body);
+  client.changeQuestion(1);
+  assert.equal(requests[2].signal.aborted, true);
+  lateResult.resolve(Response.json({
+    interviewSessionId, requestId: payload.requestId, status: 'completed', text: 'Stale feedback',
+  }));
+  await work;
+  await cancelled.promise;
+  assert.deepEqual(requests.map(request => request.method), ['POST', 'POST', 'GET', 'DELETE']);
+  assert.equal(requests[3].url, requests[2].url);
+  assert.equal(events.at(-1).message, 'Ask for a tip on this question.');
+  assert.ok(!events.some(event => event.message === 'Stale feedback'));
+});
+
+test('coaching does not submit the previous interview context after a Clerk session change', async () => {
+  const tokenRequested = deferred();
+  const token = deferred();
+  const { client, requests, window } = loadCoachingClient(() => {
+    assert.fail('Coaching should not send a request after the Clerk session changes');
+  });
+  window.AdaptIQ_Auth = { session: {
+    id: 'old-session', getToken() { tokenRequested.resolve(); return token.promise; },
+  } };
+  const work = client.generate(help);
+  await tokenRequested.promise;
+  window.AdaptIQ_Auth = { session: { id: 'new-session', async getToken() { return 'new-token'; } } };
+  token.resolve('old-token');
+  await work;
+  assert.equal(requests.length, 0);
 });
 
 function pageElements() {
@@ -420,6 +538,12 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   let sensorsStopped = false;
   let brainResets = 0;
   const batches = [];
+  const coachingActions = [];
+  const ClaudeClient = {
+    startSession(id, index) { coachingActions.push(['start', id, index]); },
+    changeQuestion(index) { coachingActions.push(['question', index]); },
+    endSession() { coachingActions.push(['end']); },
+  };
   const sandbox = {
     interviewTelemetry: null,
     createTelemetryBatcher(sessionId, startedAt, publish) {
@@ -437,6 +561,7 @@ test('app wiring falls back to microphone-only practice and passes the review a 
     async flushSpeech() {
       assert.equal(sandbox.interviewTelemetry, null);
       assert.equal(batches.length, 1);
+      assert.deepEqual(coachingActions.at(-1), ['end']);
       now += 500;
       speakingPace.finalResult('Let me start again. Sample answer text.', 0.9);
     },
@@ -453,7 +578,7 @@ test('app wiring falls back to microphone-only practice and passes the review a 
     endSession(result) { summary = result; },
   };
   Object.assign(sandbox, {
-    window: { AudioEngine, QuestionManager, SensorManager, BrainManager,
+    window: { AudioEngine, QuestionManager, SensorManager, BrainManager, ClaudeClient,
       addEventListener(name, listener) { pageEvents.set(name, listener); } },
     AudioEngine, QuestionManager, SensorManager, BrainManager, speakingPace, document,
     Bus: {
@@ -502,14 +627,18 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   assert.match(summary.findings[0].message, /may have restarted a sentence/);
   assert.doesNotMatch(JSON.stringify(summary), /Sample answer text/);
   assert.equal(batches[0].sessionId, summary.sessionId);
+  assert.deepEqual(coachingActions, [['start', summary.sessionId, 0], ['end']]);
   assert.equal(batches[0].startMs, 143000);
   assert.equal(batches[0].endMs, 143200);
   assert.equal(batches[0].partial, true);
 
   listeners.get('session:started')();
+  listeners.get('question:changed')({ index: 1 });
+  assert.deepEqual(coachingActions.at(-1), ['question', 1]);
   const abandonedTelemetry = sandbox.interviewTelemetry;
   abandonedTelemetry.addGaze({ gds: 5, osr: 20 });
   pageEvents.get('pagehide')();
+  assert.deepEqual(coachingActions.at(-1), ['end']);
   assert.equal(sandbox.interviewTelemetry, null);
   assert.equal(brainResets, 2);
   now += 200;

@@ -5769,24 +5769,103 @@ window.InterventionDispatcher = InterventionDispatcher;
 // =========================================================
 const ClaudeClient = (() => {
   let apiKey = null;
+  let interviewSessionId = null;
+  let questionIndex = null;
+  let activeRequest = null;
 
   function setApiKey(key) { apiKey = key; }
 
+  function cancelPending() {
+    const request = activeRequest;
+    activeRequest = null;
+    request?.controller.abort();
+    return Boolean(request);
+  }
+
+  function startSession(id, index) {
+    cancelPending();
+    interviewSessionId = id;
+    questionIndex = index;
+  }
+
+  function changeQuestion(index) {
+    if (index === questionIndex) return;
+    questionIndex = index;
+    if (cancelPending()) {
+      Bus.emit('intervention:trigger', {
+        action: 'claude_response', message: 'Ask for a tip on this question.', done: true,
+      });
+    }
+  }
+
+  function endSession() {
+    interviewSessionId = null;
+    cancelPending();
+  }
+
+  function waitToPoll(response, signal) {
+    const seconds = Math.max(1, Number(response.headers.get('Retry-After')) || 2);
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      function onAbort() {
+        clearTimeout(timer);
+        reject(signal.reason);
+      }
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, seconds * 1000);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  function helpError(response, feedback, fallback) {
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get('Retry-After'));
+      const wait = seconds > 0
+        ? 'Try again in ' + seconds + (seconds === 1 ? ' second.' : ' seconds.')
+        : 'Try again shortly.';
+      return 'You reached your coaching limit. ' + wait;
+    }
+    if (feedback?.error?.code === 'COACHING_QUEUE_FULL') return 'Coaching is busy. Try again shortly.';
+    if (response.status === 410) return 'That feedback expired. Ask again if you still need a tip.';
+    if (response.status === 503) return 'Coaching is temporarily unavailable. Try again shortly.';
+    return fallback;
+  }
+
   async function generate(context) {
     const { profile, signals, transcript, flagType, message, requestType = 'intervention', questionText, sandboxResult } = context;
-    const emit = feedback => Bus.emit('intervention:trigger', { action: 'claude_response', ...feedback });
+    if (!interviewSessionId) return;
+    if (activeRequest && (requestType === 'intervention' || requestType === activeRequest.type)) return;
+    cancelPending();
+
+    const sessionId = interviewSessionId;
     const controller = new AbortController();
+    const request = { type: requestType, controller };
+    activeRequest = request;
+    let ownerSessionId;
+    let cancelPath;
     let timeout;
-    let receivedText = false;
+    const emit = text => {
+      if (activeRequest === request && (!ownerSessionId || window.AdaptIQ_Auth?.session?.id === ownerSessionId)) {
+        Bus.emit('intervention:trigger', { action: 'claude_response', message: text, done: true });
+      }
+    };
 
     try {
       await window.AdaptIQAuthReady;
-      if (!window.AdaptIQ_Auth?.session) {
-        emit({ message, done: true });
+      if (controller.signal.aborted) return;
+      ownerSessionId = window.AdaptIQ_Auth?.session?.id;
+      if (!ownerSessionId) {
+        emit(message);
         return;
       }
 
+      const requestId = crypto.randomUUID();
+      const statusPath = `/api/v1/coaching/${sessionId}/${requestId}`;
       const payload = {
+        interviewSessionId: sessionId,
+        requestId,
         requestType,
         profileId: profile?.id || '',
         weaknesses: profile?.weaknesses || [],
@@ -5809,66 +5888,79 @@ const ClaudeClient = (() => {
         }
       }
 
-      timeout = setTimeout(() => controller.abort(), 15000);
-      const resp = await window.AdaptIQ_API.authenticatedFetch('/api/v1/coaching', {
+      const { authenticatedFetch } = window.AdaptIQ_API;
+      const options = {
         sameOrigin: true,
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          Accept: 'text/event-stream',
-        },
-        body: JSON.stringify(payload),
+        expectedSessionId: ownerSessionId,
         signal: controller.signal,
-      });
+        headers: { Accept: 'application/json' },
+      };
+      const submitOptions = {
+        ...options,
+        method: 'POST',
+        headers: { ...options.headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      };
+      const matchesRequest = feedback => feedback?.requestId === requestId && feedback.interviewSessionId === sessionId;
+      cancelPath = statusPath;
+      timeout = setTimeout(() => controller.abort(), 15000);
+      let response;
+      try {
+        response = await authenticatedFetch('/api/v1/coaching', submitOptions);
+      } catch (error) {
+        if (error.name !== 'TypeError' || controller.signal.aborted) throw error;
+        // The first POST may already have reached Flask. Reuse its request ID.
+        response = await authenticatedFetch('/api/v1/coaching', submitOptions);
+      }
 
-      if (resp.status === 429 && requestType === 'help') {
-        const seconds = Number(resp.headers.get('Retry-After'));
-        const wait = seconds > 0
-          ? 'Try again in ' + seconds + (seconds === 1 ? ' second.' : ' seconds.')
-          : 'Try again shortly.';
-        emit({ message: 'You reached your coaching limit. ' + wait, done: true });
-        return;
-      }
-      if (resp.status === 503 && requestType === 'help') {
-        emit({ message: 'Coaching is temporarily unavailable. Try again shortly.', done: true });
-        return;
-      }
-      if (!resp.ok || !resp.body) {
-        emit({ message, done: true });
-        return;
-      }
-
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let pending = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        pending += decoder.decode(value, { stream: true });
-        const lines = pending.split('\n');
-        pending = lines.pop();
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const raw = line.slice(6).trim();
-          if (raw === '[DONE]') continue;
-          try {
-            const event = JSON.parse(raw);
-            if (event.type === 'content_block_delta' && event.delta?.text) {
-              clearTimeout(timeout);
-              receivedText = true;
-              emit({ chunk: event.delta.text, done: false });
-            }
-          } catch { /* Skip malformed SSE lines. */ }
+      let queued = false;
+      while (response.status === 202) {
+        const feedback = await response.json();
+        if (!matchesRequest(feedback) || feedback.status !== 'pending'
+            || !Number.isFinite(feedback.expiresInMs) || feedback.expiresInMs <= 0) {
+          throw new Error('Invalid pending coaching response');
         }
+        if (!queued) {
+          queued = true;
+          clearTimeout(timeout);
+          timeout = setTimeout(() => controller.abort(), feedback.expiresInMs + 3000);
+          emit('Preparing feedback… You can keep practicing.');
+        }
+        await waitToPoll(response, controller.signal);
+        response = await authenticatedFetch(statusPath, options);
+      }
+
+      const feedback = await response.json().catch(() => null);
+      controller.signal.throwIfAborted();
+      if (response.status === 200 && matchesRequest(feedback) && feedback.status === 'completed'
+          && typeof feedback.text === 'string' && feedback.text.trim()) {
+        cancelPath = null;
+        emit(feedback.text);
+      } else {
+        // An explicit rejection or terminal status leaves no pending work to cancel.
+        if (!queued || [404, 410, 502].includes(response.status)) cancelPath = null;
+        emit(requestType === 'help' ? helpError(response, feedback, message) : message);
       }
     } catch (error) {
       if (error.name !== 'AbortError' && error.message !== 'SIGN_IN_REQUIRED') {
         console.error('[ClaudeClient] Coaching request failed:', error);
       }
+      emit(error.name === 'AbortError' && requestType === 'help' ? 'Coaching took too long. Try again if you still need a tip.' : message);
     } finally {
       clearTimeout(timeout);
+      if (activeRequest === request) activeRequest = null;
+      if (cancelPath) {
+        // Best effort when the question or interview changed. The job also expires on its own.
+        window.AdaptIQ_API.authenticatedFetch(cancelPath, {
+          sameOrigin: true,
+          expectedSessionId: ownerSessionId,
+          notifyOnUnauthorized: false,
+          method: 'DELETE',
+          keepalive: true,
+          signal: AbortSignal.timeout(5000),
+        }).catch(() => {});
+      }
     }
-    emit(receivedText ? { chunk: '', done: true } : { message, done: true });
   }
 
   async function generateDebrief(sessionData) {
@@ -5895,7 +5987,7 @@ const ClaudeClient = (() => {
     } catch (err) { console.error('[ClaudeClient] debrief error:', err); return null; }
   }
 
-  return { setApiKey, generate, generateDebrief };
+  return { setApiKey, generate, generateDebrief, startSession, changeQuestion, endSession };
 })();
 
 window.ClaudeClient = ClaudeClient;
@@ -6266,21 +6358,25 @@ return {
       let microphoneError = null;
       Bus.on('session:started', () => {
         const sessionId = crypto.randomUUID();
+        const questionIndex = QuestionManager.current;
         interviewTelemetry?.discard();
         window.GazeEngine?.reset();
         AudioEngine.reset();
         window.SessionManager?.start();
-        const startedAt = speakingPace.start(sessionId, QuestionManager.current);
+        const startedAt = speakingPace.start(sessionId, questionIndex);
         interviewTelemetry = createTelemetryBatcher(sessionId, startedAt, batch => Bus.emit('signal:batch', batch));
+        window.ClaudeClient?.startSession(sessionId, questionIndex);
         window.BrainManager?.start();
         AudioEngine.startSpeech();
         if (microphoneError) AudioEngine.speechError(microphoneError);
       });
       Bus.on('question:changed', ({ index }) => {
         speakingPace.next(index);
+        window.ClaudeClient?.changeQuestion(index);
       });
       Bus.on('microphone:changed', ({ muted }) => AudioEngine.setSpeechMuted(muted));
       window.addEventListener('pagehide', () => {
+        window.ClaudeClient?.endSession();
         interviewTelemetry?.discard();
         interviewTelemetry = null;
         window.SensorManager?.stop();
@@ -6356,6 +6452,7 @@ return {
         const telemetry = interviewTelemetry;
         interviewTelemetry = null;
         try {
+          window.ClaudeClient?.endSession();
           window.BrainManager?.stop();
           telemetry?.finish(endTime);
           await AudioEngine.flushSpeech();

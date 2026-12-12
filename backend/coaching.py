@@ -1,16 +1,14 @@
 import json
 import os
+from math import ceil
+from uuid import UUID
 
-import httpx
-from flask import Blueprint, Response, current_app, g, jsonify, request
-from redis import Redis
-from redis.backoff import NoBackoff
+from flask import Blueprint, current_app, g, jsonify, request, url_for
 from redis.exceptions import RedisError
-from redis.retry import Retry
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from auth.clerk_auth import clerk_required
-from rate_limit import RedisCoachingLimiter
+from coaching_queue import CoachingIdentity, CoachingQueue
 
 
 coaching_bp = Blueprint("coaching", __name__)
@@ -25,23 +23,8 @@ WEAKNESS_GUIDANCE = {
 
 
 def init_coaching(app):
-    limit = int(os.getenv("COACHING_RATE_LIMIT_COUNT", "10"))
-    window_seconds = int(os.getenv("COACHING_RATE_LIMIT_WINDOW_SECONDS", "60"))
-    if limit < 1 or window_seconds < 1:
-        raise ValueError("Coaching rate limit and window must be positive integers")
-
-    redis_url = os.getenv("REDIS_URL", "").strip()
-    if redis_url:
-        redis_client = Redis.from_url(
-            redis_url,
-            socket_connect_timeout=1,
-            socket_timeout=1,
-            retry=Retry(NoBackoff(), 0),
-        )
-        app.extensions["coaching_limiter"] = RedisCoachingLimiter(redis_client, limit, window_seconds)
-
-    app.config["ANTHROPIC_API_KEY"] = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    app.extensions["coaching_http"] = httpx.Client(timeout=httpx.Timeout(30.0, connect=5.0))
+    app.extensions["coaching_queue"] = CoachingQueue.from_env()
+    app.config["COACHING_PROVIDER_CONFIGURED"] = bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
     app.register_blueprint(coaching_bp)
 
 
@@ -122,67 +105,97 @@ def _error(code, message, status, *, retry_after=None):
     return jsonify(error={"code": code, "message": message}), status, headers
 
 
+def _uuid_field(data, field):
+    try:
+        return UUID(_text(data, field, 36))
+    except ValueError:
+        raise ValueError(f"{field} must be a UUID.") from None
+
+
+def _identity(interview_session_id, request_id):
+    return CoachingIdentity(str(g.user_id), g.clerk_session_id, interview_session_id, request_id)
+
+
+def _not_configured():
+    return _error("COACHING_NOT_CONFIGURED", "Coaching is temporarily unavailable.", 503)
+
+
+def _queue_unavailable():
+    current_app.logger.warning("Coaching queue operation failed")
+    return _error("COACHING_QUEUE_UNAVAILABLE", "Coaching is temporarily unavailable.", 503)
+
+
+def _job_response(identity, state, value):
+    if state in ("pending", "completed"):
+        data = {
+            "status": state,
+            "interviewSessionId": str(identity.interview_session_id),
+            "requestId": str(identity.request_id),
+        }
+        headers = {"Cache-Control": "no-store"}
+        if state == "completed":
+            data["text"] = value
+            return jsonify(data), 200, headers
+
+        data["expiresInMs"] = value
+        headers["Retry-After"] = str(min(2, ceil(value / 1000)))
+        headers["Location"] = url_for(
+            "coaching.coaching_status",
+            interview_session_id=identity.interview_session_id,
+            request_id=identity.request_id,
+        )
+        return jsonify(data), 202, headers
+
+    if state == "rate_limited":
+        return _error("COACHING_RATE_LIMITED", "Coaching request limit reached.", 429,
+                      retry_after=ceil(value / 1000))
+    if state == "full":
+        return _error("COACHING_QUEUE_FULL", "Coaching is busy. Try again shortly.", 503,
+                      retry_after=2)
+    code, message, status = {
+        "conflict": ("COACHING_REQUEST_CONFLICT", "That request ID already belongs to different coaching context.", 409),
+        "missing": ("COACHING_REQUEST_NOT_FOUND", "Coaching request not found.", 404),
+        "expired": ("COACHING_REQUEST_EXPIRED", "This feedback is no longer available.", 410),
+        "failed": ("COACHING_PROVIDER_UNAVAILABLE", "Coaching feedback is temporarily unavailable.", 502),
+    }[state]
+    return _error(code, message, status)
+
+
 @coaching_bp.post("/api/v1/coaching")
 @clerk_required
 def request_coaching():
     request.max_content_length = 16 * 1024
     try:
-        system, message = _coaching_prompt(request.get_json(silent=True))
+        data = request.get_json(silent=True)
+        system, message = _coaching_prompt(data)
+        identity = _identity(_uuid_field(data, "interviewSessionId"), _uuid_field(data, "requestId"))
     except RequestEntityTooLarge:
         return _error("COACHING_REQUEST_TOO_LARGE", "Coaching context exceeds 16 KiB.", 413)
     except ValueError as error:
         return _error("INVALID_COACHING_REQUEST", str(error), 400)
 
-    limiter = current_app.extensions.get("coaching_limiter")
-    api_key = current_app.config["ANTHROPIC_API_KEY"]
-    if limiter is None or not api_key:
-        return _error("COACHING_NOT_CONFIGURED", "Coaching is temporarily unavailable.", 503)
-
+    queue = current_app.extensions["coaching_queue"]
+    if queue is None or not current_app.config["COACHING_PROVIDER_CONFIGURED"]:
+        return _not_configured()
     try:
-        retry_after = limiter.consume(str(g.user_id))
+        state, value = queue.submit(identity, system, message)
     except RedisError:
-        current_app.logger.warning("Coaching quota check failed")
-        return _error("COACHING_QUOTA_UNAVAILABLE", "Coaching is temporarily unavailable.", 503)
-    if retry_after is not None:
-        return _error(
-            "COACHING_RATE_LIMITED",
-            "Coaching request limit reached.",
-            429,
-            retry_after=retry_after,
-        )
+        return _queue_unavailable()
+    return _job_response(identity, state, value)
 
-    client = current_app.extensions["coaching_http"]
-    upstream = None
+
+@coaching_bp.route("/api/v1/coaching/<uuid:interview_session_id>/<uuid:request_id>", methods=["GET", "DELETE"])
+@clerk_required
+def coaching_status(interview_session_id, request_id):
+    queue = current_app.extensions["coaching_queue"]
+    if queue is None:
+        return _not_configured()
+    identity = _identity(interview_session_id, request_id)
+    cancel = request.method == "DELETE"
     try:
-        upstream_request = client.build_request(
-            "POST",
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "Accept": "text/event-stream",
-                "Accept-Encoding": "identity",
-            },
-            json={
-                "model": "claude-haiku-4-5",
-                "max_tokens": 150,
-                "stream": True,
-                "system": system,
-                "messages": [{"role": "user", "content": message}],
-            },
-        )
-        upstream = client.send(upstream_request, stream=True)
-        upstream.raise_for_status()
-    except httpx.HTTPError:
-        if upstream is not None:
-            upstream.close()
-        current_app.logger.warning("Coaching provider request failed")
-        return _error("COACHING_PROVIDER_UNAVAILABLE", "Coaching feedback is temporarily unavailable.", 502)
-
-    response = Response(
-        upstream.iter_bytes(),
-        mimetype="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
-    response.call_on_close(upstream.close)
-    return response
+        state, value = queue.read(identity, cancel=cancel)
+    except RedisError:
+        return _queue_unavailable()
+    if cancel and state != "missing":
+        return "", 204, {"Cache-Control": "no-store"}
+    return _job_response(identity, state, value)
