@@ -1,53 +1,15 @@
-import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from dotenv import load_dotenv
-from sqlalchemy import create_engine
-from sqlalchemy.engine import make_url
-from sqlalchemy.orm import Session as DBSession
 
 from auth.db_identity import validate_clerk_identity
-from db.models import User, Session
-
-
-load_dotenv(".env")
-
-# Use a dedicated test database, never the development database.
-source_url = make_url(os.environ["DATABASE_URL"])
-
-if source_url.database != "adaptiq_dev":
-    raise RuntimeError("Unexpected source database")
-
-test_url = source_url.set(database="adaptiq_test")
-
-engine = create_engine(
-    test_url,
-    pool_pre_ping=True,
-)
-
-
-@pytest.fixture
-def db():
-    # Outer transaction is rolled back after each test.
-    with engine.connect() as connection:
-        transaction = connection.begin()
-
-        with DBSession(
-            bind=connection,
-            join_transaction_mode="create_savepoint",
-        ) as session:
-            try:
-                yield session
-            finally:
-                session.close()
-                transaction.rollback()
+from db.models import Session, User
 
 
 @pytest.fixture
 def identity(db):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     user = User(
         id=uuid.uuid4(),
@@ -96,7 +58,7 @@ def test_disabled_user(db, identity):
 
 def test_revoked_session(db, identity):
     user, session = identity
-    session.revoked_at = datetime.now(timezone.utc)
+    session.revoked_at = datetime.now(UTC)
     db.flush()
 
     assert validate_clerk_identity(
@@ -109,13 +71,13 @@ def test_expired_session(db, identity):
     user, session = identity
 
     session.created_at = (
-        datetime.now(timezone.utc) - timedelta(days=2)
+        datetime.now(UTC) - timedelta(days=2)
     )
     session.expires_at = (
-        datetime.now(timezone.utc) - timedelta(days=1)
+        datetime.now(UTC) - timedelta(days=1)
     )
     session.idle_expires_at = (
-        datetime.now(timezone.utc) - timedelta(days=1, hours=1)
+        datetime.now(UTC) - timedelta(days=1, hours=1)
     )
 
     db.flush()
@@ -129,7 +91,7 @@ def test_expired_session(db, identity):
 def test_idle_timeout(db, identity):
     user, session = identity
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # Simulate a session created two hours ago.
     session.created_at = now - timedelta(hours=2)
@@ -151,7 +113,7 @@ def test_idle_timeout(db, identity):
 
 
 def test_session_owner_mismatch(db, identity):
-    user, session = identity
+    _user, session = identity
 
     other_user = User(
         id=uuid.uuid4(),

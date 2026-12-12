@@ -25,7 +25,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -49,6 +49,22 @@ jobs:
   backend:
     name: Backend Checks
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql+psycopg://ci:ci@127.0.0.1:5432/adaptiq_test
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: adaptiq_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d adaptiq_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     defaults:
       run:
@@ -57,6 +73,8 @@ jobs:
     steps: 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
           
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -69,9 +87,42 @@ jobs:
       - name: Run Backend Linter
         run: python -m ruff check .
 
-      - name: Run Backend Tests 
+      - name: Prepare test database
         if: ${{ !cancelled() }}
+        id: migrate
+        run: |
+          python -m alembic upgrade head
+          python -m seed_permissions
+
+      - name: Run Backend Tests
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
         run: python -m pytest
+
+  root-tests:
+    name: Root Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Run root JavaScript tests
+        run: node --test tests/*.test.js
+
+      - name: Run root Python tests
+        if: ${{ !cancelled() }}
+        run: python -B -m unittest discover -s tests -v
 
   docker:
     name: Docker Build Checks
@@ -80,6 +131,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Build Docker Frontend Image
         run: docker build -t frontend-ci ./frontend

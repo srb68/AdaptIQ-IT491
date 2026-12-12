@@ -42,7 +42,7 @@ export function useOrganizationPermissions(
     const controller = new AbortController();
     let active = true;
 
-    async function loadPermissions() {
+    async function loadPermissions(organizationId: string) {
       setState({
         status: "loading",
         permissions: [],
@@ -63,7 +63,7 @@ export function useOrganizationPermissions(
 
         const response = await fetch(
           `${API_BASE_URL}/api/organizations/${encodeURIComponent(
-            organizationId!
+            organizationId
           )}/permissions`,
           {
             headers: {
@@ -120,7 +120,7 @@ if (response.status === 401) {
             ? data.permissions
             : [],
         });
-      } catch (error) {
+      } catch {
         if (!active || controller.signal.aborted) return;
 
         setState({
@@ -130,7 +130,7 @@ if (response.status === 401) {
       }
     }
 
-    void loadPermissions();
+    void loadPermissions(organizationId);
 
     return () => {
       active = false;

@@ -1,18 +1,14 @@
-import os
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
-from dotenv import load_dotenv
-from sqlalchemy import create_engine, select
-from sqlalchemy.engine import make_url
-from sqlalchemy.orm import Session as DBSession
+from sqlalchemy import select
 
 from auth.session_sync import (
-    resolve_clerk_session,
     SessionAccessDenied,
+    resolve_clerk_session,
 )
-from db.models import User, Session
+from db.models import Session, User
 
 
 @pytest.fixture
@@ -22,7 +18,7 @@ def mock_clerk_session_details(monkeypatch):
             return {
                 "user_id": clerk_user_id,
                 "status": "active",
-                "created_at": datetime.now(timezone.utc),
+                "created_at": datetime.now(UTC),
             }
 
         monkeypatch.setattr(
@@ -31,33 +27,6 @@ def mock_clerk_session_details(monkeypatch):
         )
 
     return setup
-
-
-load_dotenv(".env")
-
-source_url = make_url(os.environ["DATABASE_URL"])
-
-if source_url.database != "adaptiq_dev":
-    raise RuntimeError("Unexpected database configuration")
-
-engine = create_engine(
-    source_url.set(database="adaptiq_test")
-)
-
-
-@pytest.fixture
-def db():
-    with engine.connect() as connection:
-        transaction = connection.begin()
-
-        try:
-            with DBSession(
-                bind=connection,
-                join_transaction_mode="create_savepoint",
-            ) as session:
-                yield session
-        finally:
-            transaction.rollback()
 
 
 @pytest.fixture
@@ -140,7 +109,7 @@ def test_revoked_session_rejected(
         )
     )
 
-    session.revoked_at = datetime.now(timezone.utc)
+    session.revoked_at = datetime.now(UTC)
     db.flush()
 
     with pytest.raises(SessionAccessDenied):
@@ -201,7 +170,7 @@ def test_session_created_before_logout_all_rejected(
     # The user signed out everywhere at 2:00 PM.
     logout_time = datetime(
         2026, 12, 8, 14, 0,
-        tzinfo=timezone.utc,
+        tzinfo=UTC,
     )
 
     user.sessions_revoked_before = logout_time
@@ -219,7 +188,7 @@ def test_session_created_before_logout_all_rejected(
             "status": "active",
             "created_at": datetime(
                 2026, 12, 8, 13, 0,
-                tzinfo=timezone.utc,
+                tzinfo=UTC,
             ),
         }
 
@@ -258,7 +227,7 @@ def test_clerk_revoked_session_rejected(
         return {
             "user_id": user.clerk_user_id,
             "status": "revoked",
-            "created_at": datetime.now(timezone.utc),
+            "created_at": datetime.now(UTC),
         }
 
     monkeypatch.setattr(

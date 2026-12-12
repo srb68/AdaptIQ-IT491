@@ -1,8 +1,9 @@
-from datetime import datetime, timedelta, timezone
-from auth.clerk_session_revoke import get_clerk_session_details
+from datetime import UTC, datetime, timedelta
+
 from sqlalchemy import select
 
-from db.models import User, Session
+from auth.clerk_session_revoke import get_clerk_session_details
+from db.models import Session, User
 
 
 class SessionAccessDenied(Exception):
@@ -25,7 +26,7 @@ def resolve_clerk_session(
     if not clerk_user_id or not clerk_session_id:
         raise SessionAccessDenied()
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # Lock the user so concurrent requests cannot
     # create duplicate local sessions.

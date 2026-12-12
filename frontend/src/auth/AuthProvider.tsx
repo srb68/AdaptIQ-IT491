@@ -52,6 +52,7 @@ export function AuthProvider({
 
   // Share one token manager across components.
   // Recreate it when the Clerk session changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The token cache is scoped to the Clerk session.
   const tokenManager = useMemo(
     () => createTokenManager(getToken),
     [getToken, sessionId]

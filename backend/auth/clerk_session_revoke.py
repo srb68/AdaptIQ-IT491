@@ -1,5 +1,6 @@
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from clerk_backend_api import Clerk
 
 
@@ -109,7 +110,7 @@ def get_clerk_session_details(clerk_session_id: str):
 
         created_at = datetime.fromtimestamp(
             created_at,
-            tz=timezone.utc,
+            tz=UTC,
         )
 
     return {

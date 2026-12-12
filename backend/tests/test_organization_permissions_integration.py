@@ -7,16 +7,14 @@ from auth.permissions import (
     is_organization_member,
 )
 from db.models import (
-    User,
     Organization,
     OrganizationMembership,
-    Role,
     Permission,
+    Role,
     RolePermission,
+    User,
     UserRoleAssignment,
 )
-
-from test_db_identity_integration import db
 
 
 def test_permissions_are_organization_scoped(db):

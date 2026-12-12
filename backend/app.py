@@ -1,24 +1,25 @@
-from uuid import UUID
 
+from flask import Flask, g, jsonify, request
+from flask_cors import CORS
+from sqlalchemy.exc import SQLAlchemyError
+
+from auth.clerk_auth import auth_error, clerk_required
+from auth.clerk_session_revoke import (
+    revoke_all_clerk_sessions,
+    revoke_clerk_session,
+)
+from auth.clerk_webhook import clerk_webhook_bp
 from auth.permissions import (
     get_user_permissions,
     is_organization_member,
 )
-from flask_cors import CORS
-from flask import Flask, jsonify, request, g
-from auth.clerk_auth import clerk_required, auth_error
-from rate_limit import TokenBucketLimiter
-from auth.clerk_webhook import clerk_webhook_bp
-from sqlalchemy.exc import SQLAlchemyError
-from db.connection import SessionLocal
 from auth.session_revoke import (
-    revoke_local_session,
     revoke_all_local_sessions,
+    revoke_local_session,
 )
-from auth.clerk_session_revoke import (
-    revoke_clerk_session,
-    revoke_all_clerk_sessions,
-)
+from db.connection import SessionLocal
+from rate_limit import TokenBucketLimiter
+
 
 def create_app():
     app = Flask(__name__)
@@ -92,7 +93,7 @@ def create_app():
         try:
             revoke_clerk_session(g.clerk_session_id)
 
-        except Exception:
+        except Exception:  # noqa: BLE001 - Preserve the local logout result when the Clerk call fails.
             return auth_error(
                 "CLERK_REVOCATION_FAILED",
                 "Local session revoked, but Clerk logout could not be confirmed",
@@ -133,7 +134,7 @@ def create_app():
                 g.clerk_user_id
             )
 
-        except Exception:
+        except Exception:  # noqa: BLE001 - Preserve the local logout result when the Clerk call fails.
             return auth_error(
                 "CLERK_REVOCATION_FAILED",
                 "Local sessions were revoked, but Clerk "

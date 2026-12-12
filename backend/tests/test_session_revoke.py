@@ -1,13 +1,12 @@
-from datetime import datetime, timezone
-from unittest.mock import MagicMock
+from datetime import UTC, datetime
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
+
 from auth.clerk_session_revoke import revoke_all_clerk_sessions
-from unittest.mock import patch
-from auth.session_revoke import revoke_all_local_sessions
-from auth.session_revoke import revoke_local_session
+from auth.session_revoke import revoke_all_local_sessions, revoke_local_session
 from auth.session_sync import (
-    resolve_clerk_session,
     SessionAccessDenied,
+    resolve_clerk_session,
 )
 
 
@@ -42,7 +41,7 @@ def test_revoke_missing_session():
 def test_revoke_already_revoked_session():
     db = MagicMock()
     original_time = datetime(
-        2026, 11, 1, tzinfo=timezone.utc
+        2026, 11, 1, tzinfo=UTC
     )
 
     session = MagicMock()
@@ -67,7 +66,7 @@ def test_revoked_session_cannot_be_resolved(monkeypatch):
 
     session = MagicMock()
     session.user_id = user_id
-    session.revoked_at = datetime.now(timezone.utc)
+    session.revoked_at = datetime.now(UTC)
 
     # First db.scalar() finds the user.
     # Second db.scalar() finds the revoked session.
@@ -77,7 +76,7 @@ def test_revoked_session_cannot_be_resolved(monkeypatch):
         lambda session_id: {
             "user_id": user.clerk_user_id,
             "status": "active",
-            "created_at": datetime.now(timezone.utc),
+            "created_at": datetime.now(UTC),
         },
     )
     try:
