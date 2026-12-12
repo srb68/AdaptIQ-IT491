@@ -2,7 +2,7 @@
 
 import logging
 import os
-from time import sleep
+from time import monotonic, sleep
 
 import httpx
 from dotenv import load_dotenv
@@ -45,12 +45,25 @@ def process_next(queue, client, api_key):
     job = queue.claim()
     if job is None:
         return False
+    started_at = monotonic()
+    outcome = "completed"
     try:
         feedback = _feedback(client, api_key, job)
-    except (httpx.HTTPError, ValueError):
-        logger.warning("Coaching provider request failed")
+    except httpx.TimeoutException:
+        outcome = "provider_timeout"
         feedback = None
-    queue.finish(job, feedback)
+    except (httpx.HTTPError, ValueError):
+        outcome = "provider_failed"
+        feedback = None
+
+    try:
+        if queue.finish(job, feedback) == "discarded":
+            outcome = "discarded"
+    except RedisError:
+        outcome = "queue_unavailable"
+        raise
+    finally:
+        logger.info("Coaching job outcome=%s duration_ms=%d", outcome, round((monotonic() - started_at) * 1000))
     return True
 
 

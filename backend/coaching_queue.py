@@ -98,11 +98,11 @@ return {job, prompt, tonumber(deadline) - now}
 _FINISH = _CLOCK + """
 local job, data, running = unpack(KEYS)
 local record = redis.call('HMGET', job, 'state', 'deadline', 'claim')
-if record[3] ~= ARGV[1] then return end
+if record[3] ~= ARGV[1] then return 'discarded' end
 redis.call('ZREM', running, job)
-if record[1] ~= 'running' then return end
+if record[1] ~= 'running' then return 'discarded' end
 local remaining = tonumber(record[2]) - now_ms()
-if remaining <= 0 then return end
+if remaining <= 0 then return 'discarded' end
 
 if ARGV[2] == '' then
     redis.call('HSET', job, 'state', 'failed')
@@ -110,6 +110,7 @@ else
     redis.call('SET', data, ARGV[2], 'PX', remaining)
     redis.call('HSET', job, 'state', 'completed')
 end
+return 'stored'
 """
 
 _READ = _CLOCK + _STATUS + """
@@ -215,6 +216,6 @@ class CoachingQueue:
         return ClaimedCoachingJob(job, claim_id, system, message, remaining_ms)
 
     def finish(self, job, feedback):
-        self.redis_client.eval(
+        return self.redis_client.eval(
             _FINISH, 3, job.key, f"{job.key}:data", self.running, job.claim_id, feedback or "",
         )

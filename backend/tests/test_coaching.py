@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -121,7 +122,28 @@ def test_coaching_unavailable_without_config_or_redis(make_app):
     queue.submit.side_effect = ConnectionError("test outage")
     response = post(make_app(queue))
     assert response.status_code == 503
+    assert response.json["status"] == "unavailable"
     assert response.json["error"]["code"] == "COACHING_QUEUE_UNAVAILABLE"
+
+
+def test_pending_response_has_helpful_status_and_records_only_timing_and_outcome(make_app, caplog, monkeypatch):
+    queue = Mock()
+    queue.submit.return_value = ["pending", 45000]
+    app = make_app(queue)
+    body = help_request(transcript="synthetic private transcript")
+    monkeypatch.setattr("coaching.monotonic", iter([10.0, 11.5]).__next__)
+
+    with caplog.at_level(logging.INFO, logger=app.logger.name):
+        pending = post(app, body)
+
+    assert pending.status_code == 202
+    assert pending.json["status"] == "pending"
+    assert pending.json["message"] == "Feedback is taking a little longer. You can keep practicing."
+    queue.read.assert_not_called()
+    assert "method=POST status=202 outcome=pending duration_ms=1500" in caplog.text
+    assert body["transcript"] not in caplog.text
+    assert body["interviewSessionId"] not in caplog.text
+    assert body["requestId"] not in caplog.text
 
 
 def test_coaching_returns_pending_and_worker_completes_only_for_its_owner(make_app, make_queue):
@@ -134,13 +156,16 @@ def test_coaching_returns_pending_and_worker_completes_only_for_its_owner(make_a
     location = pending.headers["Location"]
     assert pending.status_code == 202
     assert pending.headers["Cache-Control"] == "no-store"
-    assert pending.headers["Retry-After"] == "2"
+    assert pending.headers["Retry-After"] == "1"
     assert location == f"/api/v1/coaching/{body['interviewSessionId']}/{body['requestId']}"
     assert pending.json == {
         "status": "pending", "requestId": body["requestId"],
         "interviewSessionId": body["interviewSessionId"], "expiresInMs": 45000,
+        "message": "Feedback is taking a little longer. You can keep practicing.",
     }
-    assert api(second, "GET", location).status_code == 202
+    poll = api(second, "GET", location)
+    assert poll.status_code == 202
+    assert poll.headers["Retry-After"] == "2"
     assert api(second, "GET", location, user=None).status_code == 401
 
     def anthropic(req):
@@ -235,18 +260,35 @@ def test_expiry_releases_waiting_and_abandoned_claims_without_retrying(make_app,
     assert post(app).status_code == 202
 
 
-def test_provider_error_is_terminal_and_does_not_retry(make_app, make_queue):
+@pytest.mark.parametrize(("failure", "outcome"), [
+    ("http_error", "provider_failed"),
+    ("malformed_json", "provider_failed"),
+    ("timeout", "provider_timeout"),
+])
+def test_provider_error_is_terminal_and_does_not_retry(make_app, make_queue, caplog, monkeypatch, failure, outcome):
     queue = make_queue()
     app = make_app(queue)
-    body = help_request()
+    body = help_request(transcript="synthetic private transcript")
     path = post(app, body).headers["Location"]
-    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(503))) as client:
+    provider_details = "synthetic private provider response"
+    monkeypatch.setattr("coaching_worker.monotonic", iter([10.0, 11.75]).__next__)
+
+    def anthropic(request):
+        if failure == "timeout":
+            raise httpx.ReadTimeout(provider_details, request=request)
+        return httpx.Response(503 if failure == "http_error" else 200, text=provider_details)
+
+    with caplog.at_level(logging.INFO, logger="coaching_worker"), httpx.Client(transport=httpx.MockTransport(anthropic)) as client:
         assert process_next(queue, client, "worker-test-key") is True
         assert process_next(queue, client, "worker-test-key") is False
     result = api(app, "GET", path)
     assert result.status_code == 502
+    assert result.json["status"] == "unavailable"
     assert result.json["error"]["code"] == "COACHING_PROVIDER_UNAVAILABLE"
     assert post(app, body).status_code == 502
+    assert f"outcome={outcome} duration_ms=1750" in caplog.text
+    assert body["transcript"] not in caplog.text
+    assert provider_details not in caplog.text
 
 
 def test_late_worker_cannot_finish_a_new_claim_after_idempotency_record_expires(make_app, make_queue):

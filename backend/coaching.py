@@ -1,6 +1,7 @@
 import json
 import os
 from math import ceil
+from time import monotonic
 from uuid import UUID
 
 from flask import Blueprint, current_app, g, jsonify, request, url_for
@@ -12,6 +13,8 @@ from coaching_queue import CoachingIdentity, CoachingQueue
 
 
 coaching_bp = Blueprint("coaching", __name__)
+
+PENDING_MESSAGE = "Feedback is taking a little longer. You can keep practicing."
 
 WEAKNESS_GUIDANCE = {
     "stuttering": "Give them time to speak and reassure them that pausing is fine.",
@@ -26,6 +29,32 @@ def init_coaching(app):
     app.extensions["coaching_queue"] = CoachingQueue.from_env()
     app.config["COACHING_PROVIDER_CONFIGURED"] = bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
     app.register_blueprint(coaching_bp)
+
+
+@coaching_bp.before_request
+def _start_request_timer():
+    g.coaching_started_at = monotonic()
+
+
+@coaching_bp.after_request
+def _record_request_outcome(response):
+    started_at = g.get("coaching_started_at")
+    if started_at is None or request.method == "OPTIONS":
+        return response
+
+    outcome = {
+        200: "completed",
+        202: "pending",
+        204: "cancelled",
+        410: "expired",
+        429: "rate_limited",
+    }.get(response.status_code, "unavailable" if response.status_code >= 500 else "rejected")
+    log_outcome = current_app.logger.warning if response.status_code >= 500 else current_app.logger.info
+    log_outcome(
+        "Coaching request method=%s status=%d outcome=%s duration_ms=%d",
+        request.method, response.status_code, outcome, round((monotonic() - started_at) * 1000),
+    )
+    return response
 
 
 def _text(data, field, max_length):
@@ -102,7 +131,10 @@ def _error(code, message, status, *, retry_after=None):
     headers = {"Cache-Control": "no-store"}
     if retry_after is not None:
         headers["Retry-After"] = str(retry_after)
-    return jsonify(error={"code": code, "message": message}), status, headers
+    data = {"error": {"code": code, "message": message}}
+    if status >= 500:
+        data["status"] = "unavailable"
+    return jsonify(data), status, headers
 
 
 def _uuid_field(data, field):
@@ -121,7 +153,6 @@ def _not_configured():
 
 
 def _queue_unavailable():
-    current_app.logger.warning("Coaching queue operation failed")
     return _error("COACHING_QUEUE_UNAVAILABLE", "Coaching is temporarily unavailable.", 503)
 
 
@@ -137,8 +168,9 @@ def _job_response(identity, state, value):
             data["text"] = value
             return jsonify(data), 200, headers
 
-        data["expiresInMs"] = value
-        headers["Retry-After"] = str(min(2, ceil(value / 1000)))
+        data.update(expiresInMs=value, message=PENDING_MESSAGE)
+        poll_seconds = 1 if request.method == "POST" else 2
+        headers["Retry-After"] = str(min(poll_seconds, ceil(value / 1000)))
         headers["Location"] = url_for(
             "coaching.coaching_status",
             interview_session_id=identity.interview_session_id,
