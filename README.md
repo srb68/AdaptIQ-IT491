@@ -167,3 +167,103 @@ AdaptIQ was originally built at the Claude NJIT Hackathon 2026 by:
 - Aagam Ambavi
 
 The NJIT IT 491 capstone team is continuing development of the existing project.
+
+## Ports
+
+HTTPS Reverse Proxy: Port 445, Public
+
+SSH: Port 22, Public (restricted access)
+
+Nginx Gateway: Port 8080, Private
+
+React Frontend (Nginx): Port 8080, Internal
+
+Flask Backend: Port 5000, Internal
+
+PostgreSQL: Port: 5432, Internal
+
+Clerk: Port 443, Public
+
+## Services
+
+adaptiq-edge: Private
+
+adaptiq-data: Private
+
+adaptiq-blue_default: Private
+
+adaptiq-green_default: Private
+
+## Docker Commands
+### Remember to have Docker Desktop Installed and 
+### running to be able to use commands
+
+### Start Application
+docker compose --env-file backend/.env up --build -d
+
+### Stop Application
+docker compose --env-file backend/.env down
+
+### View Container logs
+docker compose --env-file backend/.env logs -f
+
+### Check running Containers
+docker compose --env-file backend/.env ps
+
+### Restart Containers
+docker compose --env-file backend/.env restart
+
+## CI/CD Pipeline Diagram
+
+[![AdaptIQ CI/CD pipeline](diagram/ci-cd-diagram.png)](diagram/ci-cd-diagram.pdf)
+
+Select the diagram to open the full-size PDF.
+
+## Pull Request Checks
+GitHub Actions automatically runs checks whenever a pull request targeting the main branch is opened, updated, or reopened.
+
+- Frontend: Runs linting, automated tests, and build verification.
+- Backend: Runs linting, database migrations, and automated tests.
+- Root Tests: Runs JavaScript and Python tests.
+- Docker: Builds frontend and backend images and tests 
+
+## Staging Deployment
+When changes are merged into main, GitHub Actions reruns all checks. Once they pass, the staging deployment begins automatically.
+1. Docker images are built and tagged with the commit SHA.
+2. Images are transferred to the staging server through SSH.
+3. Database migrations are applied.
+4. The new application version starts in the inactive blue or green environment.
+5. Health checks verify that the application is working.
+6. Nginx redirects traffic to the new version.
+
+## Database Migrations
+Alembic is used to manage PostgreSQL database schema changes. Migration files are stored in the backend/migrations/versions directory.
+
+During deployment, the following commands run automatically:
+- python -m alembic upgrade head
+- python -m seed_permissions
+The first command applies pending database migrations, while the second initializes the required roles and permissions.
+
+
+## Health Checks
+- docker compose --env-file backend/.env ps
+This commadnd is used to check the status of docker containers. HEalth checks have been built in, to ensure that docker ontainers are unable to be built and use if it fails health checks
+
+## Log Locations
+- All Services - docker compose --env-file backend/.env logs -f
+- Frontend - docker compose --env-file backend/.env logs -f frontend
+- Backend - docker compose --env-file backend/.env logs -f backend
+- Database - docker compose --env-file backend/.env logs -f database
+- Staging - Gateway	docker logs -f adaptiq-gateway
+- Staging - Database	docker logs -f adaptiq-d
+
+## Troubleshooting
+### Restart Docker containers
+docker compose --env-file backend/.env restart
+
+### Rebuild and start Docker container:
+docker compose --env-file backend/.env up --build -d
+
+### Backup and Recovery Link
+
+For database backup instructions, restoration procedures, deployment rollback steps, and recovery test results, see [Backup and Recovery Instructions](Recovery.md).

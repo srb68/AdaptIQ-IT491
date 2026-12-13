@@ -17,6 +17,7 @@ __all__ = [
     "OrganizationMembership",
     "OnboardingEvent",
     "OnboardingState",
+    "OnboardingProgress",
     "Permission",
     "RefreshToken",
     "Role",

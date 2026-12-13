@@ -1,5 +1,6 @@
 from sqlalchemy import select
 
+from auth.role_permissions import ROLE_PERMISSIONS
 from db.connection import SessionLocal
 from db.models import Permission, Role, RolePermission
 

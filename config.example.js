@@ -8,6 +8,7 @@
 window.ADAPTIQ_CONFIG = {
   apiBaseUrl: "http://localhost:5000",
   clerkPublishableKey: "", // Browser-safe Clerk publishable key (pk_...).
+  apiBaseUrl: "", // Optional deployed Flask API origin; defaults to localhost:5000.
   claudeApiKey: "",
   // Enable after the team approves the reflection wording.
   showReviewedReflectionMessages: false,
