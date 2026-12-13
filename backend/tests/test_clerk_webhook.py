@@ -103,6 +103,75 @@ def test_valid_user_created_webhook():
     assert response.json["status"] == "processed"
 
 
+def test_unverified_user_created_is_not_provisioned():
+    app = create_app()
+    event = {
+        "type": "user.created",
+        "data": {
+            "id": "user_pending",
+            "primary_email_address_id": "email_pending",
+            "email_addresses": [{
+                "id": "email_pending",
+                "email_address": "pending@example.com",
+                "verification": {"status": "unverified"},
+            }],
+        },
+    }
+
+    with (
+        patch.dict("os.environ", {"CLERK_WEBHOOK_SIGNING_SECRET": "test-secret"}),
+        patch("auth.clerk_webhook.Webhook"),
+        patch("auth.clerk_webhook.SessionLocal") as mock_db,
+        patch("auth.clerk_webhook.sync_clerk_user") as mock_sync,
+    ):
+        response = app.test_client().post(
+            "/api/webhooks/clerk",
+            json=event,
+            headers={"svix-id": "pending", "svix-timestamp": "1", "svix-signature": "test"},
+        )
+
+    assert response.status_code == 200
+    assert response.json["status"] == "verification_pending"
+    mock_db.begin.assert_not_called()
+    mock_sync.assert_not_called()
+
+
+def test_verified_user_updated_is_provisioned():
+    app = create_app()
+    event = {
+        "type": "user.updated",
+        "data": {
+            "id": "user_verified",
+            "primary_email_address_id": "email_verified",
+            "email_addresses": [{
+                "id": "email_verified",
+                "email_address": "verified@example.com",
+                "verification": {"status": "verified"},
+            }],
+        },
+    }
+
+    with (
+        patch.dict("os.environ", {"CLERK_WEBHOOK_SIGNING_SECRET": "test-secret"}),
+        patch("auth.clerk_webhook.Webhook"),
+        patch("auth.clerk_webhook.SessionLocal") as mock_db,
+        patch("auth.clerk_webhook.sync_clerk_user") as mock_sync,
+    ):
+        response = app.test_client().post(
+            "/api/webhooks/clerk",
+            json=event,
+            headers={"svix-id": "verified", "svix-timestamp": "1", "svix-signature": "test"},
+        )
+
+    assert response.status_code == 200
+    assert response.json["status"] == "processed"
+    mock_sync.assert_called_once_with(
+        mock_db.begin.return_value.__enter__.return_value,
+        "user_verified",
+        "verified@example.com",
+    )
+
+
 def test_valid_webhook_signature():
     app = create_app()
     app.config["TESTING"] = True

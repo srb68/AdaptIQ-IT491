@@ -17,6 +17,12 @@ class PreviewServerTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "index.html").write_text("Public homepage", encoding="utf-8")
+            for filename in (
+                "onboarding-dashboard.html",
+                "api-client.js",
+                "practice-auth-guard.js",
+            ):
+                (root / filename).write_text("Public app asset", encoding="utf-8")
             (root / ".env").write_text(
                 f"CLERK_PUBLISHABLE_KEY={public_key}\nCLERK_SECRET_KEY=private-test-value\n",
                 encoding="utf-8",
@@ -35,6 +41,15 @@ class PreviewServerTest(unittest.TestCase):
                         script = response.read().decode()
                         self.assertIn(public_key, script)
                         self.assertNotIn("private-test-value", script)
+                        for public_path in (
+                            "/onboarding-dashboard.html",
+                            "/api-client.js",
+                            "/practice-auth-guard.js",
+                        ):
+                            client.request("GET", public_path)
+                            response = client.getresponse()
+                            self.assertEqual(response.status, 200)
+                            self.assertEqual(response.read(), b"Public app asset")
                         for private_path in ("/.env", "/%2eenv", "/backend/app.py"):
                             client.request("GET", private_path)
                             response = client.getresponse()

@@ -15,14 +15,5 @@ printf '%s\n' "${APP_ENV:?}" >runtime.env
 trap 'rm -f identity known_hosts password runtime.env' EXIT
 tar cf - images.gz password runtime.env -C "$GITHUB_WORKSPACE/deploy" compose.yml rollout.sh |
   ssh -T -i identity -o IdentitiesOnly=yes -o BatchMode=yes \
-    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known_hosts" "$TARGET" "
-      set -eu
-      mkdir -p -m 700 adaptiq
-      cd adaptiq
-      exec 9>deploy.lock
-      flock -n 9
-      tar xf -
-      docker load -i images.gz
-      rm images.gz
-      bash rollout.sh $GITHUB_SHA
-    "
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PWD/known_hosts" "$TARGET" \
+    "SHA=$GITHUB_SHA; $(cat "$GITHUB_WORKSPACE/deploy/receive.sh")"
