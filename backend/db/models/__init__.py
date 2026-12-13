@@ -9,6 +9,8 @@ from db.models.user import User
 from db.models.user_role_assignment import UserRoleAssignment
 
 from .coach_candidate_assignment import CoachCandidateAssignment
+from .user_practice_preferences import UserPracticePreferences
+from .onboarding_progress import OnboardingProgress
 from .onboarding_activity import OnboardingEvent, OnboardingState
 
 __all__ = [
@@ -25,4 +27,5 @@ __all__ = [
     "Session",
     "User",
     "UserRoleAssignment",
+    "UserPracticePreferences",
 ]
