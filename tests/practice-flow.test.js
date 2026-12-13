@@ -622,9 +622,14 @@ test('the guest setup generates built-in questions and starts the dashboard with
   let questions;
   const actions = [];
   const aiResponse = deferred();
+  const stored = new Map();
   vm.runInNewContext(interview.slice(begin, interview.indexOf('</script>', bank)), {
     document,
-    sessionStorage,
+    sessionStorage: {
+      getItem: key => stored.get(key) ?? null,
+      setItem: (key, value) => stored.set(key, value),
+      removeItem: key => stored.delete(key),
+    },
     AbortSignal,
     fetch: () => aiResponse.promise,
     console: { warn() {} },
