@@ -7,10 +7,25 @@ services:
         format: raw
     environment:
       DATABASE_URL: postgresql+psycopg://adaptiq:${POSTGRES_PASSWORD:?}@adaptiq-db/adaptiq
+      REDIS_URL: redis://adaptiq-redis:6379/0
     networks: [default, data]
     healthcheck:
       interval: 3s
       retries: 15
+  worker:
+    profiles: [coaching]
+    image: adaptiq-backend:${SHA:?}
+    restart: unless-stopped
+    working_dir: /app/backend
+    command: ["python", "-m", "coaching_worker"]
+    env_file:
+      - path: runtime.env
+        format: raw
+    environment:
+      REDIS_URL: redis://adaptiq-redis:6379/0
+    networks: [data]
+    healthcheck:
+      disable: true
   frontend:
     image: adaptiq-frontend:${SHA:?}
     restart: unless-stopped

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Practice setup | AdaptIQ</title>
+  <style>
+    body { margin: 0; background: #f6f8fb; color: #17263a; font: 1rem/1.6 system-ui, sans-serif; }
+    main { max-width: 38rem; margin: 4rem auto; padding: 2rem; background: white; border-radius: 1rem; }
+    a { color: #174e98; }
+    fieldset { border: 1px solid #aebdd0; }
+    label { display: block; padding: .4rem; }
+    input, button { font: inherit; }
+    input:not([type=checkbox]) { display: block; box-sizing: border-box; width: 100%; }
+    button { padding: .4rem .8rem; }
+    .setup-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
+    :focus-visible { outline: 3px solid #195cbb; outline-offset: 3px; }
+    @media (max-width: 42rem) { main { margin: 1rem; padding: 1rem; } }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/account-setup.tsx"></script>
+</body>
+</html>

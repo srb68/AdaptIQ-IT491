@@ -1,6 +1,6 @@
 """Delete onboarding activity older than the documented 90-day window."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete
 
@@ -9,7 +9,7 @@ from db.models import OnboardingEvent
 
 
 def prune_onboarding_events():
-    cutoff = datetime.now(timezone.utc) - timedelta(days=90)
+    cutoff = datetime.now(UTC) - timedelta(days=90)
     with SessionLocal.begin() as db:
         result = db.execute(
             delete(OnboardingEvent).where(OnboardingEvent.created_at < cutoff)

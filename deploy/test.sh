@@ -38,6 +38,8 @@ for service in frontend backend; do
   [[ $(docker inspect -f '{{.Config.Image}}' "$id") == "adaptiq-$service:$SHA" ]]
 done
 echo "Both running images have the commit tag"
+curl -fsS http://127.0.0.1:8080/account-setup | grep -q '<title>Practice setup'
+curl -fsS http://127.0.0.1:8080/app.html | grep '<title>AdaptIQ' >/dev/null
 
 check_green() {
   for attempt in {1..15}; do
@@ -70,6 +72,21 @@ grep -q 'Rejected blue response' rollback.log
 check_green
 [[ $(session resume) == "$before" ]]
 echo "Health failure restored green with the original session"
+
+docker run -d --name adaptiq-recovery-db --network adaptiq-data \
+  -e POSTGRES_USER=adaptiq -e POSTGRES_PASSWORD postgres:17
+trap 'docker rm -f adaptiq-recovery-db >/dev/null' EXIT
+for attempt in {1..30}; do
+  if docker exec adaptiq-recovery-db pg_isready -h 127.0.0.1 -U adaptiq >/dev/null; then break; fi
+  sleep 1
+done
+docker exec adaptiq-db pg_dump -Fc -U adaptiq adaptiq |
+  docker exec -i adaptiq-recovery-db pg_restore --exit-on-error -U adaptiq -d adaptiq
+restored=$(docker compose -p "adaptiq-$SLOT" exec -T \
+  -e "DATABASE_URL=postgresql+psycopg://adaptiq:$POSTGRES_PASSWORD@adaptiq-recovery-db/adaptiq" \
+  backend python - resume <session.py)
+[[ $restored == "$before" ]]
+echo "Restored PostgreSQL backup preserved the sample session"
 
 # Simulate an unknown schema revision on the disposable database.
 docker exec adaptiq-db psql -U adaptiq -v ON_ERROR_STOP=1 \

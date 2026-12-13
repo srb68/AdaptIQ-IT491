@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import select
@@ -9,7 +9,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from auth.clerk_auth import auth_error, clerk_required
 from db.connection import SessionLocal
 from db.models import UserPracticePreferences
-
 
 user_practice_preferences_bp = Blueprint("user_practice_preferences", __name__)
 MAX_TARGET_ROLE_LENGTH = 120
@@ -24,13 +23,16 @@ ALLOWED_FIELDS = BOOLEAN_PREFERENCES | {"target_role"}
 
 
 def _preferences_json(preferences):
+    updated_at = preferences.updated_at
+    if updated_at.tzinfo is None:
+        updated_at = updated_at.replace(tzinfo=UTC)
     return {
         "target_role": preferences.target_role,
         "audio_feedback_enabled": preferences.audio_feedback_enabled,
         "video_feedback_enabled": preferences.video_feedback_enabled,
         "pacing_prompts_enabled": preferences.pacing_prompts_enabled,
         "onboarding_completed": preferences.onboarding_completed,
-        "updated_at": preferences.updated_at.isoformat(),
+        "updated_at": updated_at.astimezone(UTC).isoformat(),
     }
 
 
@@ -99,7 +101,7 @@ def update_user_practice_preferences():
             preferences = _ensure_preferences(db, g.user_id)
             for field, value in updates.items():
                 setattr(preferences, field, value)
-            preferences.updated_at = datetime.now(timezone.utc)
+            preferences.updated_at = datetime.now(UTC)
             response_data = _preferences_json(preferences)
     except SQLAlchemyError:
         return auth_error("DATABASE_UNAVAILABLE", "Unable to save preferences", 503)

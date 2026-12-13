@@ -1,12 +1,12 @@
-# Docker Commands
+# Docker Compose
 
-Docker Desktop is a requiremnet in order to run these commands
+Run these commands from the repository root. Copy `.env.example` to `.env`
+for local configuration. See [the root README](README.md#run-the-container-stack)
+for Clerk and coaching settings.
 
-## Start Service:
-docker compose --env-file backend/.env up --build -d
-
-## Stop Service:
-docker compose --env-file backend/.env down
-
-## View Service Logs:
-docker compose --env-file backend/.env logs -f
+```sh
+docker compose up -d --build --wait
+docker compose ps -a
+docker compose logs -f
+docker compose down
+```

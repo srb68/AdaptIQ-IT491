@@ -11,7 +11,6 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from auth.clerk_auth import clerk_required
 from coaching_queue import CoachingIdentity, CoachingQueue
 
-
 coaching_bp = Blueprint("coaching", __name__)
 
 PENDING_MESSAGE = "Feedback is taking a little longer. You can keep practicing."
@@ -66,7 +65,7 @@ def _text(data, field, max_length):
 
 def _coaching_prompt(data):
     if not isinstance(data, dict):
-        raise ValueError("Send a JSON object with coaching context.")
+        raise TypeError("Send a JSON object with coaching context.")
 
     profile_id = _text(data, "profileId", 128)
     weaknesses = data.get("weaknesses", [])
@@ -203,7 +202,7 @@ def request_coaching():
         identity = _identity(_uuid_field(data, "interviewSessionId"), _uuid_field(data, "requestId"))
     except RequestEntityTooLarge:
         return _error("COACHING_REQUEST_TOO_LARGE", "Coaching context exceeds 16 KiB.", 413)
-    except ValueError as error:
+    except (TypeError, ValueError) as error:
         return _error("INVALID_COACHING_REQUEST", str(error), 400)
 
     queue = current_app.extensions["coaching_queue"]

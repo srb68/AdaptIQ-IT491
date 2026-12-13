@@ -16,9 +16,14 @@ ROOT = Path(__file__).resolve().parent
 COACHING_PATH = "/api/v1/coaching"
 UUID_PATTERN = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 COACHING_JOB_PATH = re.compile(rf"{COACHING_PATH}/{UUID_PATTERN}/{UUID_PATTERN}")
+ONBOARDING_API_PATH = re.compile(
+    rf"/api/(?:auth/me|user/preferences|onboarding/(?:events|progress|sign-in)"
+    rf"|onboarding-progress/organizations|organizations/{UUID_PATTERN}/"
+    rf"(?:onboarding-activity|onboarding-progress(?:/me|/{UUID_PATTERN}|/cohorts/[^/]+)?))"
+)
 PUBLIC_FILES = {
     "/practice-auth-guard.js",
-    "/resume-worker.js", "/telemetry-batches.js",
+    "/telemetry-batches.js", "/onboarding-dashboard.html",
     "/index.html", "/app.html", "/auth.js", "/api-client.js", "/onboarding-activity.js", "/metrics-math.js", "/platform.js",
     "/resume-worker.js", "/speaking-pace.js", "/tracker.js", "/ui.js",
     "/integration/test.html", "/integration/brain.js",
@@ -44,20 +49,27 @@ class PreviewHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if COACHING_JOB_PATH.fullmatch(path):
-            self._proxy_coaching("GET", path)
+        if COACHING_JOB_PATH.fullmatch(path) or ONBOARDING_API_PATH.fullmatch(path):
+            self._proxy_api("GET", self.path)
             return
         super().do_GET()
 
     def do_DELETE(self):
         path = urlsplit(self.path).path
-        if COACHING_JOB_PATH.fullmatch(path):
-            self._proxy_coaching("DELETE", path)
+        if COACHING_JOB_PATH.fullmatch(path) or ONBOARDING_API_PATH.fullmatch(path):
+            self._proxy_api("DELETE", self.path)
             return
         self.send_error(404)
 
     def do_POST(self):
-        if urlsplit(self.path).path != COACHING_PATH:
+        self._proxy_write("POST")
+
+    def do_PATCH(self):
+        self._proxy_write("PATCH")
+
+    def _proxy_write(self, method):
+        path = urlsplit(self.path).path
+        if path != COACHING_PATH and not ONBOARDING_API_PATH.fullmatch(path):
             self.send_error(404)
             return
 
@@ -70,11 +82,11 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             self.send_error(400, "A single Content-Length is required")
             return
         if length > 16 * 1024:
-            self.send_error(413, "Coaching context exceeds 16 KiB")
+            self.send_error(413, "Request exceeds 16 KiB")
             return
-        self._proxy_coaching("POST", COACHING_PATH, self.rfile.read(length))
+        self._proxy_api(method, self.path, self.rfile.read(length))
 
-    def _proxy_coaching(self, method, path, body=None):
+    def _proxy_api(self, method, path, body=None):
         headers = {
             name: self.headers[name]
             for name in ("Authorization", "Content-Type", "Accept", "Origin", "Referer")
@@ -86,7 +98,7 @@ class PreviewHandler(SimpleHTTPRequestHandler):
                 upstream.request(method, path, body, headers)
                 response = upstream.getresponse()
             except (OSError, HTTPException):
-                self.send_error(502, "Flask coaching API unavailable")
+                self.send_error(502, "Flask API unavailable")
                 return
 
             self.send_response(response.status)
@@ -114,6 +126,7 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             body = (
                 f"{config}\nwindow.ADAPTIQ_CONFIG ||= {{}};\n"
                 f"window.ADAPTIQ_CONFIG.clerkPublishableKey ||= {key};\n"
+                "window.ADAPTIQ_CONFIG.apiBaseUrl ||= '/';\n"
             ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/javascript; charset=utf-8")

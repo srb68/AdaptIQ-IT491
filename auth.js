@@ -10,6 +10,9 @@
   const status = document.getElementById(appButton ? 'account-auth-status' : 'auth-status-note');
   const accountState = document.getElementById('account-sub');
   const practiceLink = document.getElementById('practice-link');
+  const setupLink = document.getElementById('account-setup-link');
+  const setupUrl = window.ADAPTIQ_CONFIG?.accountSetupUrl;
+  const supervisorLink = document.getElementById('account-supervisor-link');
   const publishableKey = window.ADAPTIQ_CONFIG?.clerkPublishableKey?.trim();
   let clerk;
   let busy = false;
@@ -28,6 +31,11 @@
     window.location.reload();
   }
 
+  function clearInterviewDraft() {
+    try { sessionStorage.removeItem('adaptiq.interview-setup.draft'); } catch {}
+    window.AdaptIQ_OnboardingActivity?.clearPendingEvents();
+  }
+
   if (appButton) {
     window.addEventListener('pageshow', event => {
       if (event.persisted) resetInterviewPage();
@@ -40,6 +48,7 @@
     const identityChanged = lastUserId !== userId;
     if (appButton && lastUserId !== undefined && identityChanged) {
       // A fresh document drops the previous account's interview, resume and review state.
+      clearInterviewDraft();
       resetInterviewPage();
       return;
     }
@@ -58,6 +67,10 @@
       label.textContent = user ? 'Sign Out' : 'Sign In';
     }
     signUpButtons.forEach(button => { button.style.display = user ? 'none' : ''; });
+    if (setupLink && setupUrl) {
+      setupLink.href = setupUrl;
+      setupLink.hidden = !user;
+    }
     if (appButton) {
       document.getElementById('account-name').textContent = user?.fullName || user?.firstName || email || (user ? 'Account' : 'Guest');
       document.getElementById('account-btn-label').textContent = user?.firstName || (user ? 'Account' : 'Profile');
@@ -73,6 +86,24 @@
     }
     if (identityChanged) {
       window.AdaptIQ_Tracker?.refreshAccount();
+      if (appButton && userId && window.AdaptIQ_API) {
+        void window.AdaptIQ_API.authenticatedFetch('/api/user/preferences', {
+          notifyOnUnauthorized: false,
+        }).then(async response => {
+          if (!response.ok) return;
+          const preferences = await response.json();
+          if (!reloading && lastUserId === userId) window.AdaptIQ_PracticePreferences = preferences;
+        }).catch(() => {});
+        void window.AdaptIQ_API.authenticatedFetch('/api/onboarding-progress/organizations', {
+          notifyOnUnauthorized: false,
+        }).then(async response => {
+          if (!response.ok) return;
+          const { organizations } = await response.json();
+          if (!reloading && lastUserId === userId && supervisorLink) {
+            supervisorLink.hidden = !organizations.length;
+          }
+        }).catch(() => {});
+      }
     }
     setEnabled(!busy);
   }
@@ -140,6 +171,7 @@
     try {
       const landingUrl = new URL('index.html', window.location.href).href;
       await clerk.signOut({ redirectUrl: landingUrl });
+      clearInterviewDraft();
       window.location.replace(landingUrl);
     } catch (error) {
       console.warn('[Auth] Clerk sign-out failed:', error);

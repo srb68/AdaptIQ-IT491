@@ -86,27 +86,44 @@
     }
   );
 
-  signInButton.addEventListener("click", () => {
+  signInButton.addEventListener("click", async () => {
     try {
-      window.AdaptIQ_Auth?.openSignIn();
+      await window.AdaptIQAuthReady;
+      const clerk = window.AdaptIQ_Auth;
+      if (clerk?.session) {
+        await checkConnection();
+        return;
+      }
+      if (!clerk) throw new Error("Clerk is unavailable");
+      await clerk.openSignIn();
     } catch {
       status.textContent =
         "Sign-in could not open. Please try again.";
     }
   });
 
-  retryButton.addEventListener("click", async () => {
+  async function checkConnection() {
+    if (retryButton.disabled) return;
+    retryButton.disabled = true;
+    signInButton.disabled = true;
     status.textContent = "Checking your session...";
 
     try {
       const response =
         await window.AdaptIQ_API.authenticatedFetch(
-          "/api/auth/me"
+          "/api/auth/me",
+          { forceRefresh: true, notifyOnUnauthorized: false }
         );
 
       if (!response.ok) {
-        status.textContent =
-          "Your session is not ready. Please sign in again.";
+        const result = await response.json().catch(() => ({}));
+        const code = result.error?.code;
+        if (response.status === 401 && window.AdaptIQ_Auth?.session) {
+          status.textContent = "AdaptIQ could not verify your active Clerk session. Your practice is still open.";
+        } else {
+          status.textContent = result.error?.message || "Unable to verify your connection. Try again in a moment.";
+        }
+        if (code) status.textContent += ` (${code})`;
         return;
       }
 
@@ -142,12 +159,17 @@
       );
 
       status.textContent = "";
-    } catch {
-      status.textContent =
-        "Unable to verify your connection. " +
-        "Your practice page is still available.";
+    } catch (error) {
+      status.textContent = error.message === "SIGN_IN_REQUIRED"
+        ? "Your Clerk session has ended. Select Sign in again to reconnect."
+        : "Unable to verify your connection. Your practice page is still available.";
+    } finally {
+      retryButton.disabled = false;
+      signInButton.disabled = false;
     }
-  });
+  }
+
+  retryButton.addEventListener("click", checkConnection);
 
   window.AdaptIQ_PracticeAuthGuard = {
     isInterrupted: () => interrupted

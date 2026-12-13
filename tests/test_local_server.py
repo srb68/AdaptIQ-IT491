@@ -86,12 +86,7 @@ class PreviewServerTest(unittest.TestCase):
             public_scripts = ("api-client.js", "practice-auth-guard.js", "telemetry-batches.js")
             for script_name in public_scripts:
                 (root / script_name).write_text("// Public script", encoding="utf-8")
-            for filename in (
-                "onboarding-dashboard.html",
-                "api-client.js",
-                "practice-auth-guard.js",
-            ):
-                (root / filename).write_text("Public app asset", encoding="utf-8")
+            (root / "onboarding-dashboard.html").write_text("Public app asset", encoding="utf-8")
             (root / ".env").write_text(
                 f"CLERK_PUBLISHABLE_KEY={public_key}\nCLERK_SECRET_KEY=private-test-value\n",
                 encoding="utf-8",
@@ -115,15 +110,10 @@ class PreviewServerTest(unittest.TestCase):
                             response = client.getresponse()
                             self.assertEqual(response.status, 200)
                             self.assertEqual(response.read(), b"// Public script")
-                        for public_path in (
-                            "/onboarding-dashboard.html",
-                            "/api-client.js",
-                            "/practice-auth-guard.js",
-                        ):
-                            client.request("GET", public_path)
-                            response = client.getresponse()
-                            self.assertEqual(response.status, 200)
-                            self.assertEqual(response.read(), b"Public app asset")
+                        client.request("GET", "/onboarding-dashboard.html")
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.read(), b"Public app asset")
                         for private_path in ("/.env", "/%2eenv", "/backend/app.py"):
                             client.request("GET", private_path)
                             response = client.getresponse()

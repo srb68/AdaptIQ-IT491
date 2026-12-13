@@ -438,6 +438,10 @@
       cursor: pointer;
       transition: background 140ms, color 140ms;
     }
+    .landing-account-item[hidden] {
+      display: none;
+    }
+
     .landing-account-item:hover {
       background: rgba(var(--overlay-rgb),0.07);
       color: var(--text-primary);
@@ -693,7 +697,7 @@
     ============================================= */
     #screen-setup {
       background: var(--bg-void);
-      overflow: hidden;
+      overflow-y: auto;
     }
     .setup-content {
       position: relative;
@@ -738,7 +742,7 @@
       display: flex;
       flex-direction: column;
       flex: 1;
-      min-height: 0;
+      min-height: min-content;
       padding-top: 28px;
       max-width: 720px;
       width: 100%;
@@ -947,7 +951,8 @@
     /* Generated questions list */
     .setup-questions {
       flex: 1;
-      min-height: 0;
+      min-height: 120px;
+      max-height: 40vh;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
@@ -2920,6 +2925,8 @@
             <button class="landing-account-item" type="button" id="open-settings-btn">Settings</button>
             <div class="landing-account-divider"></div>
             <button class="landing-account-item" type="button" id="account-create-btn" data-clerk-sign-up disabled>Create account</button>
+            <a class="landing-account-item" id="account-setup-link" hidden>Practice preferences</a>
+            <a class="landing-account-item" id="account-supervisor-link" href="onboarding-dashboard.html" hidden>Tester progress</a>
             <button class="landing-account-item" type="button" id="account-auth-btn" disabled>Sign In</button>
             <div class="landing-account-sub" id="account-auth-status" role="status"></div>
           </div>
@@ -2996,37 +3003,46 @@ Clarity</div>
           }
           const currentTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
           applyTheme(currentTheme);
-          document.getElementById('settings-theme-toggle')?.addEventListener('click', () => {
-            const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
-            applyTheme(next);
-          });
+          // The dashboard and its Settings panel are below this script.
+          document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('settings-theme-toggle')?.addEventListener('click', () => {
+              const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+              applyTheme(next);
+            });
 
-          // Settings modal — opened from either screen's entry point, closed
-          // via backdrop click, the × button, or Escape.
-          function openSettingsModal() {
-            document.getElementById('settings-modal')?.classList.remove('hidden');
-            const demoToggle = document.getElementById('settings-demo-mode-toggle');
-            if (demoToggle) demoToggle.checked = !!window.DEMO_MODE;
-            const apiKey = document.getElementById('api-key-input')?.value?.trim();
-            const statusEl = document.getElementById('settings-ai-status');
-            if (statusEl) {
-              statusEl.textContent = apiKey ? 'Connected' : 'Not Configured';
-              statusEl.className = `settings-status-pill ${apiKey ? 'connected' : 'offline'}`;
+            // Settings modal — opened from either screen's entry point, closed
+            // via backdrop click, the × button, or Escape.
+            let settingsOpener;
+            function openSettingsModal(event) {
+              settingsOpener = event.currentTarget;
+              document.getElementById('settings-modal')?.classList.remove('hidden');
+              document.getElementById('settings-modal-close')?.focus();
+              const demoToggle = document.getElementById('settings-demo-mode-toggle');
+              if (demoToggle) demoToggle.checked = !!window.DEMO_MODE;
+              const apiKey = document.getElementById('api-key-input')?.value?.trim();
+              const statusEl = document.getElementById('settings-ai-status');
+              if (statusEl) {
+                statusEl.textContent = apiKey ? 'Connected' : 'Not Configured';
+                statusEl.className = `settings-status-pill ${apiKey ? 'connected' : 'offline'}`;
+              }
             }
-          }
-          function closeSettingsModal() {
-            document.getElementById('settings-modal')?.classList.add('hidden');
-          }
-          document.getElementById('open-settings-btn')?.addEventListener('click', openSettingsModal);
-          document.getElementById('open-settings-btn-session')?.addEventListener('click', openSettingsModal);
-          document.getElementById('open-walkthrough-btn')?.addEventListener('click', () => {
-            closeSettingsModal();
-            window.AdaptIQ_Walkthrough?.open({ fromSettings: true });
-          });
-          document.getElementById('settings-modal-close')?.addEventListener('click', closeSettingsModal);
-          document.getElementById('settings-modal-backdrop')?.addEventListener('click', closeSettingsModal);
-          document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') closeSettingsModal();
+            function closeSettingsModal() {
+              const modal = document.getElementById('settings-modal');
+              if (!modal || modal.classList.contains('hidden')) return;
+              modal.classList.add('hidden');
+              settingsOpener?.focus();
+            }
+            document.getElementById('open-settings-btn')?.addEventListener('click', openSettingsModal);
+            document.getElementById('open-settings-btn-session')?.addEventListener('click', openSettingsModal);
+            document.getElementById('open-walkthrough-btn')?.addEventListener('click', () => {
+              closeSettingsModal();
+              window.AdaptIQ_Walkthrough?.open({ fromSettings: true });
+            });
+            document.getElementById('settings-modal-close')?.addEventListener('click', closeSettingsModal);
+            document.getElementById('settings-modal-backdrop')?.addEventListener('click', closeSettingsModal);
+            document.addEventListener('keydown', (e) => {
+              if (e.key === 'Escape') closeSettingsModal();
+            });
           });
 
           const dd  = document.getElementById('account-dropdown');
@@ -3379,7 +3395,6 @@ Clarity</div>
       <div class="setup-wizard">
         <!-- Progress indicator -->
         <div class="setup-progress" role="group" aria-label="Step 1 of 3">
-          <div class="setup-prog-step active" data-step="1"><span class="num">1</span><span class="lbl">Job Details</span></div>
           <span id="setup-step-announcement" class="setup-screen-reader" role="status" aria-live="polite" aria-atomic="true">Step 1 of 3</span>
           <div class="setup-prog-step active" data-step="1" aria-current="step"><span class="num">1</span><span class="lbl">Job Details</span></div>
           <div class="setup-prog-line"></div>
@@ -3387,7 +3402,6 @@ Clarity</div>
           <div class="setup-prog-line"></div>
           <div class="setup-prog-step" data-step="3"><span class="num">3</span><span class="lbl">Customize</span></div>
         </div>
-        <p id="setup-step-announcement" role="status" aria-live="polite" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">Step 1 of 3</p>
 
         <!-- STEP 1: JOB DETAILS -->
         <div class="setup-step active" data-step="1">
@@ -3446,7 +3460,7 @@ Clarity</div>
           <div class="setup-error" id="setup-error" role="alert" aria-live="assertive"></div>
 
           <div class="landing-section-label">Your Questions</div>
-          <div class="setup-questions" id="setup-questions">
+          <div class="setup-questions" id="setup-questions" tabindex="0" role="region" aria-label="Generated questions">
             <div class="setup-q-empty">Generate your custom question set above</div>
           </div>
           <button class="setup-start-btn" id="setup-start-btn" type="button">Start Interview →</button>
@@ -3456,6 +3470,7 @@ Clarity</div>
         <div class="setup-nav">
           <button class="setup-nav-btn" id="setup-prev-step" type="button" style="visibility:hidden">← Back</button>
           <div class="setup-error" id="setup-step-error" role="alert" aria-live="assertive" style="margin-top:0"></div>
+          <button class="setup-nav-btn" id="setup-skip-step" type="button" hidden>Skip customization</button>
           <button class="setup-nav-btn primary" id="setup-next-step" type="button">Continue →</button>
         </div>
       </div>
@@ -3517,50 +3532,38 @@ Clarity</div>
     const STEP_IDS = ['job_details', 'interview_type', 'customize'];
     let step = 1;
     let customizeSkipped = false;
+    let onboardingStarted = false;
 
     function showStep(n) {
       step = Math.max(1, Math.min(TOTAL_STEPS, n));
-      document.querySelectorAll('.setup-step').forEach(panel => {
-        panel.classList.toggle('active', Number(panel.dataset.step) === step);
-      });
-      document.querySelectorAll('.setup-prog-step').forEach(indicator => {
-        const stepNumber = Number(indicator.dataset.step);
-        indicator.classList.toggle('active', stepNumber === step);
-        indicator.classList.toggle('done', stepNumber < step);
-      });
-      $('setup-prev-step').style.visibility = step === 1 ? 'hidden' : 'visible';
-      $('setup-next-step').style.display = step === TOTAL_STEPS ? 'none' : '';
-      $('setup-step-error').style.display = 'none';
-
       const stepLabel = `Step ${step} of ${TOTAL_STEPS}`;
-      document.querySelector?.('.setup-progress')?.setAttribute('aria-label', stepLabel);
+      document.querySelector?.('.setup-progress')?.setAttribute?.('aria-label', stepLabel);
       const label = $('setup-step-label');
       if (label) label.textContent = stepLabel;
       const announcement = $('setup-step-announcement');
       if (announcement) announcement.textContent = stepLabel;
-      const heading = document.querySelector?.(`.setup-step[data-step="${step}"] h2`);
-      heading?.focus?.();
-    }
-      document.querySelector?.('.setup-progress')?.setAttribute('aria-label', `Step ${step} of ${TOTAL_STEPS}`);
-      const announcement = $('setup-step-announcement');
-      if (announcement) announcement.textContent = `Step ${step} of ${TOTAL_STEPS}`;
+
+      const stepError = $('setup-step-error');
+      stepError.textContent = '';
+      stepError.style.display = 'none';
       document.querySelectorAll('.setup-step').forEach(panel => {
-        const active = Number(panel.dataset.step) === step;
-        panel.classList.toggle('active', active);
-        panel.setAttribute('aria-hidden', String(!active));
+        panel.classList.toggle('active', Number(panel.dataset.step) === step);
+        panel.setAttribute?.('aria-hidden', String(Number(panel.dataset.step) !== step));
       });
       document.querySelectorAll('.setup-prog-step').forEach(indicator => {
         const index = Number(indicator.dataset.step);
         indicator.classList.toggle('active', index === step);
         indicator.classList.toggle('done', index < step);
-        if (index === step) indicator.setAttribute('aria-current', 'step');
-        else indicator.removeAttribute('aria-current');
+        if (index === step) indicator.setAttribute?.('aria-current', 'step');
+        else indicator.removeAttribute?.('aria-current');
       });
       $('setup-prev-step').style.visibility = step === 1 ? 'hidden' : 'visible';
-      const heading = document.querySelector?.(`.setup-step[data-step="${step}"] h2`);
-      heading?.focus?.();
       $('setup-next-step').style.display = step === TOTAL_STEPS ? 'none' : '';
+      $('setup-skip-step').hidden = step !== TOTAL_STEPS;
+      document.querySelector?.(`.setup-step[data-step="${step}"] h2`)?.focus?.();
+      saveDraft();
     }
+
     window.AdaptIQ_SetupWizard = {
       showStep,
       resumeAfter(stepId) {
@@ -3568,26 +3571,6 @@ Clarity</div>
         if (completed >= 0) showStep(Math.min(TOTAL_STEPS, completed + 2));
       },
     };
-      const stepError = $('setup-step-error');
-      stepError.textContent = '';
-      stepError.style.display = 'none';
-      document.querySelectorAll('.setup-step').forEach((panel) => {
-        panel.classList.toggle('active', Number(panel.dataset.step) === step);
-      });
-      const announcement = $('setup-step-announcement');
-      if (announcement) announcement.textContent = `Step ${step} of ${TOTAL_STEPS}`;
-      document.querySelectorAll('.setup-prog-step').forEach((item) => {
-        const itemStep = Number(item.dataset.step);
-        item.classList.toggle('active', itemStep === step);
-        item.classList.toggle('done', itemStep < step);
-        if (itemStep === step) item.setAttribute('aria-current', 'step');
-        else item.removeAttribute('aria-current');
-      });
-      $('setup-prev-step').style.visibility = step === 1 ? 'hidden' : 'visible';
-      const heading = document.querySelector(`.setup-step[data-step="${step}"] h2`);
-      heading?.focus();
-      saveDraft();
-    }
 
     function saveDraft() {
       try {
@@ -3657,6 +3640,7 @@ Clarity</div>
       const types = selectedTypes();
       generated = fallbackGenerate(types.length ? types : ['Background', 'Behavioral', 'Closing'], '', '');
       renderQuestions(generated);
+      saveDraft();
     });
 
     // Arriving from screen 1: show the picked struggles, restart wizard,
@@ -3671,11 +3655,15 @@ Clarity</div>
       $('setup-mode-chip').textContent = `Mode: ${selected.join(', ').toUpperCase()}`;
       const landingJd = document.getElementById('job-description-input')?.value?.trim();
       if (landingJd && !$('setup-jd').value.trim()) $('setup-jd').value = landingJd;
-      generated = [];
-      $('setup-questions').replaceChildren();
-      $('setup-start-btn').classList.remove('visible');
-      $('setup-generate-btn').textContent = 'Generate Questions';
       showStep(step);
+      if (!onboardingStarted && window.AdaptIQ_OnboardingActivity) {
+        onboardingStarted = true;
+        void window.AdaptIQ_OnboardingActivity.start().then(progress => {
+          if (step === 1 && !generated.length && progress?.onboarding_status === 'in_progress') {
+            window.AdaptIQ_SetupWizard.resumeAfter(progress.last_completed_step);
+          }
+        });
+      }
     });
 
     $('setup-back-btn').addEventListener('click', () => window.AdaptIQ_UI.showScreen('profile'));
@@ -3717,6 +3705,7 @@ Clarity</div>
         : '';
       const resp = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
+        signal: AbortSignal.timeout(8000),
         headers: {
           'x-api-key': apiKey,
           'anthropic-version': '2023-06-01',
@@ -3786,34 +3775,42 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
       }
 
       const btn = $('setup-generate-btn');
+      const start = $('setup-start-btn');
+      if (btn.disabled) return;
       btn.disabled = true;
       btn.textContent = 'Generating…';
 
-      const role    = $('setup-role').value.trim();
-      const company = $('setup-company').value.trim();
-      const notes   = $('setup-notes').value.trim();
-      const jd      = $('setup-jd').value.trim()
-                      || document.getElementById('job-description-input')?.value?.trim();
-      const apiKey  = document.getElementById('api-key-input')?.value?.trim();
-      const profile = document.getElementById('topbar-profile-label')?.textContent;
-
       try {
+        const role = $('setup-role').value.trim() || window.AdaptIQ_PracticePreferences?.target_role || '';
+        const company = $('setup-company').value.trim();
+        const notes = $('setup-notes').value.trim();
+        const jd = $('setup-jd').value.trim() || $('job-description-input')?.value?.trim();
+        const apiKey = $('api-key-input')?.value?.trim();
+        const profile = $('topbar-profile-label')?.textContent;
+        generated = fallbackGenerate(types, role, company);
+        renderQuestions(generated);
+        saveDraft();
         if (apiKey) {
-          generated = await claudeGenerate(apiKey, types, role, company, notes, jd, profile);
-        } else {
-          generated = fallbackGenerate(types, role, company);
+          start.disabled = true;
+          try {
+            generated = await claudeGenerate(apiKey, types, role, company, notes, jd, profile);
+            renderQuestions(generated);
+            saveDraft();
+          } catch (error) {
+            console.warn('[Setup] AI question generation failed:', error);
+            err.textContent = 'AI generation is unavailable. You can start with the practice questions shown below.';
+            err.style.display = 'block';
+          }
         }
       } catch (e) {
-        console.warn('[Setup] Claude generation failed, using fallback:', e);
-        generated = fallbackGenerate(types, role, company);
-        err.textContent = 'AI generation unavailable — built questions from templates instead.';
+        console.warn('[Setup] Could not prepare questions:', e);
+        err.textContent = 'Could not prepare your questions. Try generating them again.';
         err.style.display = 'block';
+      } finally {
+        start.disabled = !generated.length;
+        btn.disabled = false;
+        btn.textContent = generated.length ? 'Regenerate Questions' : 'Generate Questions';
       }
-
-      renderQuestions(generated);
-      saveDraft();
-      btn.disabled = false;
-      btn.textContent = 'Regenerate Questions';
     });
 
     $('setup-start-btn').addEventListener('click', () => {
@@ -3824,8 +3821,16 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
         window.AdaptIQ_OnboardingActivity?.recordStep('completed', STEP_IDS[2]);
       }
       window.AdaptIQ_OnboardingActivity?.complete();
-      try { sessionStorage.removeItem(DRAFT_KEY); } catch (error) {}
       window.QuestionManager?.setQuestions(generated);
+      step = 1;
+      customizeSkipped = false;
+      onboardingStarted = false;
+      generated = [];
+      $('setup-questions').replaceChildren();
+      startBtn.classList.remove('visible');
+      $('setup-skip-step').disabled = false;
+      $('setup-generate-btn').textContent = 'Generate Questions';
+      try { sessionStorage.removeItem(DRAFT_KEY); } catch (error) {}
       if (window.AdaptIQ_Walkthrough) {
         window.AdaptIQ_Walkthrough.startForPractice();
       } else {
@@ -3889,14 +3894,20 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
       let stepIndex = 0;
       let options = { fromSettings: false };
       let previousFocus = null;
+      let pendingPractice = false;
+
+      function completionKey() {
+        const accountId = window.AdaptIQ_Auth?.user?.id;
+        return accountId ? `${STORAGE_KEY}:${accountId}` : STORAGE_KEY;
+      }
 
       function isComplete() {
-        try { return localStorage.getItem(STORAGE_KEY) === 'true'; }
+        try { return localStorage.getItem(completionKey()) === 'true'; }
         catch (e) { return false; }
       }
 
       function markComplete() {
-        try { localStorage.setItem(STORAGE_KEY, 'true'); }
+        try { localStorage.setItem(options.completionKey, 'true'); }
         catch (e) {}
       }
 
@@ -3931,7 +3942,7 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
       }
 
       function open(openOptions = {}) {
-        options = { fromSettings: !!openOptions.fromSettings };
+        options = { fromSettings: !!openOptions.fromSettings, completionKey: completionKey() };
         previousFocus = document.activeElement;
         stepIndex = 0;
         modal.classList.remove('hidden');
@@ -3942,7 +3953,7 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
         modal.classList.add('hidden');
         if (isVisible(previousFocus)) {
           previousFocus.focus();
-        } else if (options.fromSettings) {
+        } else {
           const settingsBtn = ['open-settings-btn-session', 'open-settings-btn']
             .map(id => document.getElementById(id))
             .find(isVisible);
@@ -3952,14 +3963,25 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
 
       function beginPractice() {
         close();
-        if (!options.fromSettings && window.AdaptIQ_UI) {
-          window.AdaptIQ_UI.showScreen('dashboard');
+        if (pendingPractice) {
+          pendingPractice = false;
           window.AdaptIQ_UI.startSession();
         }
       }
 
+      function finishWalkthrough(outcome) {
+        markComplete();
+        if (pendingPractice) {
+          window.dispatchEvent(new CustomEvent('adaptiq:onboarding-walkthrough', {
+            detail: { status: outcome },
+          }));
+        }
+        beginPractice();
+      }
+
       function exitWalkthrough() {
-        close();
+        if (pendingPractice) finishWalkthrough('walkthrough_skipped');
+        else close();
       }
 
       backBtn.addEventListener('click', () => {
@@ -3974,22 +3996,12 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
           stepIndex++;
           render();
         } else {
-          markComplete();
-          window.dispatchEvent(new CustomEvent('adaptiq:onboarding-walkthrough', {
-            detail: { status: 'walkthrough_completed' },
-          }));
-          beginPractice();
+          finishWalkthrough('walkthrough_completed');
         }
       });
 
       exitBtn?.addEventListener('click', exitWalkthrough);
-      skipBtn?.addEventListener('click', () => {
-        markComplete();
-        window.dispatchEvent(new CustomEvent('adaptiq:onboarding-walkthrough', {
-          detail: { status: 'walkthrough_skipped' },
-        }));
-        beginPractice();
-      });
+      skipBtn?.addEventListener('click', () => finishWalkthrough('walkthrough_skipped'));
       backdrop?.addEventListener('click', exitWalkthrough);
 
       document.addEventListener('keydown', event => {
@@ -4021,10 +4033,12 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
         open,
         isComplete,
         startForPractice() {
+          if (pendingPractice) return;
+          window.AdaptIQ_UI.showScreen('dashboard');
           if (isComplete()) {
-            window.AdaptIQ_UI?.showScreen('dashboard');
-            window.AdaptIQ_UI?.startSession();
+            window.AdaptIQ_UI.startSession();
           } else {
+            pendingPractice = true;
             open({ fromSettings: false });
           }
         },
@@ -4362,7 +4376,7 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
     <div class="walkthrough-panel" role="document">
       <div class="walkthrough-header">
         <div>
-          <div class="walkthrough-kicker">Interview studio walkthrough</div>
+          <div class="walkthrough-kicker">Optional interview studio walkthrough</div>
           <h2 class="walkthrough-title" id="walkthrough-title" tabindex="-1"></h2>
         </div>
         <button type="button" class="walkthrough-btn walkthrough-btn-link"
@@ -4389,12 +4403,12 @@ Return ONLY a JSON array, each element: {"cat": "<one of the allowed types>", "q
   </div>
 
   <!-- Settings modal -->
-  <div id="settings-modal" class="settings-modal hidden">
+  <div id="settings-modal" class="settings-modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
     <div class="settings-modal-backdrop" id="settings-modal-backdrop"></div>
     <div class="settings-modal-panel">
       <div class="settings-modal-header">
-        <h3>Settings</h3>
-        <button class="settings-modal-close" id="settings-modal-close" aria-label="Close">×</button>
+        <h3 id="settings-modal-title">Settings</h3>
+        <button type="button" class="settings-modal-close" id="settings-modal-close" aria-label="Close settings">×</button>
       </div>
 
       <div class="settings-row">
@@ -5844,6 +5858,14 @@ const InterventionDispatcher = (() => {
 
   Bus.on('flag:fired', (flag) => {
     if (!activeProfile) return;
+    const preferences = window.AdaptIQ_PracticePreferences;
+    const audioFlag = ['SPEECH_PANIC', 'PROLONGED_SILENCE', 'OVERCONFIDENT_PACE'].includes(flag.type);
+    const videoFlag = ['GAZE_ERRATIC', 'GAZE_LOST', 'FOCUS_DRIFT'].includes(flag.type);
+    const combinedFlag = ['STRESS_DETECTED', 'ATTENTION_DROP'].includes(flag.type);
+    const pacingFlag = ['SPEECH_PANIC', 'OVERCONFIDENT_PACE'].includes(flag.type);
+    if ((preferences?.audio_feedback_enabled === false && (audioFlag || combinedFlag))
+      || (preferences?.video_feedback_enabled === false && (videoFlag || combinedFlag))
+      || (preferences?.pacing_prompts_enabled === false && pacingFlag)) return;
     const now = Date.now();
     if (now - lastInterventionTime < (window.DEMO_MODE ? 5 : activeProfile.cooldown_seconds) * 1000) return;
     const intervention = activeProfile.interventions[flag.type];
@@ -5854,7 +5876,8 @@ const InterventionDispatcher = (() => {
       window.ClaudeClient?.generate({
         profile: activeProfile,
         signals: { ces: window.AnomalyDetector ? AnomalyDetector.getCES() : 0 },
-        transcript: window.AudioEngine ? AudioEngine.getTranscript() : '',
+        transcript: preferences?.audio_feedback_enabled !== false && window.AudioEngine
+          ? AudioEngine.getTranscript() : '',
         flagType: flag.type,
         message: intervention.message,
       });
@@ -5870,7 +5893,8 @@ const InterventionDispatcher = (() => {
   Bus.on('help:requested', ({ questionText } = {}) => {
     if (!activeProfile) return;
     const now = Date.now();
-    const allSegments = window.AudioEngine && AudioEngine.getTranscriptSegments
+    const allSegments = window.AdaptIQ_PracticePreferences?.audio_feedback_enabled !== false
+      && window.AudioEngine && AudioEngine.getTranscriptSegments
       ? AudioEngine.getTranscriptSegments()
       : [];
     const recentTranscript = allSegments

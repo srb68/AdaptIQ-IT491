@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
@@ -25,6 +26,45 @@ def test_missing_token():
 
     assert response.status_code == 401
     assert response.json["error"]["code"] == "UNAUTHORIZED"
+
+
+@pytest.mark.parametrize("origin,status", [
+    ("http://localhost:8080", 200),
+    ("https://other.example", 401),
+    (None, 401),
+])
+def test_local_dev_provisions_only_for_a_verified_local_origin(monkeypatch, origin, status):
+    monkeypatch.setenv("CLERK_LOCAL_DEV_SIGN_IN", "1")
+    monkeypatch.setenv("CLERK_SECRET_KEY", "sk_test_placeholder")
+    monkeypatch.setenv("CLERK_AUTHORIZED_PARTIES", "http://localhost:8080")
+    user = SimpleNamespace(id=uuid4())
+    state = SimpleNamespace(is_signed_in=True, payload={
+        "iss": "https://test-clerk.example",
+        "sub": "user_test",
+        "sid": "sess_test",
+        "azp": origin,
+    })
+    with (
+        patch(
+            "auth.clerk_auth.authenticate_request",
+            side_effect=[SimpleNamespace(is_signed_in=False), state],
+        ) as authenticate,
+        patch("auth.clerk_auth.SessionLocal") as sessions,
+        patch("auth.clerk_auth.provision_verified_clerk_user", return_value=user) as provision,
+        patch("auth.clerk_auth.resolve_clerk_session", return_value=user),
+    ):
+        db = sessions.begin.return_value.__enter__.return_value
+        db.scalar.return_value = None
+        response = create_app().test_client().get(
+            "/api/auth/me", base_url="http://localhost:8080",
+        )
+        assert response.status_code == status
+        assert authenticate.call_args_list[0].args[1].audience == "adaptiq-flask-api"
+        assert authenticate.call_args.args[1].audience is None
+        if status == 200:
+            provision.assert_called_once_with(db, "sk_test_placeholder", "user_test")
+        else:
+            sessions.begin.assert_not_called()
 
 
 

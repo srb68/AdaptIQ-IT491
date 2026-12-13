@@ -5,16 +5,15 @@ Revises: d2e920c4af03
 Create Date: 2026-12-12
 
 """
-from typing import Sequence, Union
+from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision: str = "a7f4c2d1b903"
-down_revision: Union[str, Sequence[str], None] = "d2e920c4af03"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | Sequence[str] | None = "d2e920c4af03"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:

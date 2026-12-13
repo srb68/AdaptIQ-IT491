@@ -1,6 +1,5 @@
-from datetime import datetime
 import re
-
+from datetime import datetime
 
 NOTICE_VERSION = "asi8-v1"
 PROGRESS_STATUS = {

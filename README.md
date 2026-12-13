@@ -170,102 +170,69 @@ AdaptIQ was originally built at the Claude NJIT Hackathon 2026 by:
 
 The NJIT IT 491 capstone team is continuing development of the existing project.
 
-## Ports
+## Run the container stack
 
-HTTPS Reverse Proxy: Port 445, Public
+Copy `.env.example` to `.env` and set the local PostgreSQL password. Compose
+automatically loads that file. Docker Desktop or Docker Engine with Compose v2
+is required.
 
-SSH: Port 22, Public (restricted access)
+```sh
+docker compose up -d --build --wait
+docker compose ps -a
+docker compose logs -f
+docker compose down
+```
 
-Nginx Gateway: Port 8080, Private
+Open http://localhost:8080. Flask, PostgreSQL and Redis stay on the Compose
+network. The migration service waits for PostgreSQL, applies pending Alembic
+revisions and seeds permissions before Flask starts. The PostgreSQL volume
+survives a normal shutdown.
 
-React Frontend (Nginx): Port 8080, Internal
+For sign-in, set `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`,
+`CLERK_ISSUER`, `CLERK_AUDIENCE`, `CLERK_AUTHORIZED_PARTIES` and
+`CLERK_WEBHOOK_SIGNING_SECRET` as described in [Clerk setup](CLERK_SETUP.md).
+Rebuild the frontend after changing the public key. For live coaching, add
+`ANTHROPIC_API_KEY` and run `docker compose --profile coaching up -d --build --wait`.
+See [coaching configuration](backend/docs/COACHING.md) for queue settings.
 
-Flask Backend: Port 5000, Internal
+## Architecture and deployment
 
-PostgreSQL: Port: 5432, Internal
+```mermaid
+flowchart LR
+    Browser -->|HTTPS 443 in staging| TLS[Host TLS proxy]
+    TLS -->|Loopback 8080| Gateway[Staging Nginx gateway]
+    Gateway --> Web[Active frontend Nginx]
+    Web -->|API 5000| Flask
+    Flask -->|5432| PG[(PostgreSQL)]
+    Flask -->|6379| Redis[(Redis)]
+    Worker -->|6379| Redis
+    Worker -->|HTTPS| Provider[Anthropic]
+    Browser -->|HTTPS| Clerk
+```
 
-Clerk: Port 443, Public
-
-## Services
-
-adaptiq-edge: Private
-
-adaptiq-data: Private
-
-adaptiq-blue_default: Private
-
-adaptiq-green_default: Private
-
-## Docker Commands
-### Remember to have Docker Desktop Installed and 
-### running to be able to use commands
-
-### Start Application
-docker compose --env-file backend/.env up --build -d
-
-### Stop Application
-docker compose --env-file backend/.env down
-
-### View Container logs
-docker compose --env-file backend/.env logs -f
-
-### Check running Containers
-docker compose --env-file backend/.env ps
-
-### Restart Containers
-docker compose --env-file backend/.env restart
-
-## CI/CD Pipeline Diagram
+Locally, the browser connects directly to the frontend on loopback port 8080.
+Staging terminates HTTPS at the host proxy and forwards to the loopback gateway.
+Expose HTTPS and restrict SSH to authorized deploy and administrative access.
+Keep PostgreSQL, Redis, Flask and the gateway's 8080 port private. The
+[staging runbook](deploy/README.md) lists host configuration, GitHub environment
+secrets and active-session verification.
 
 [![AdaptIQ CI/CD pipeline](diagram/ci-cd-diagram.png)](diagram/ci-cd-diagram.pdf)
 
-Select the diagram to open the full-size PDF.
+Pull requests targeting main run **Frontend Checks**, **Backend Checks**,
+**Root Tests**, and **Docker Build Checks**. The backend checks use a separate
+PostgreSQL and Redis instance. The Docker job builds both images and rehearses
+the rollout. Repository administrators configure these four job names as
+required checks for main. Staging credentials are scoped to the post-check
+staging deployment job.
 
-## Pull Request Checks
-GitHub Actions automatically runs checks whenever a pull request targeting the main branch is opened, updated, or reopened.
+A successful main push deploys SHA-tagged images. The rollout applies Alembic
+migrations, seeds permissions, checks the inactive release and switches traffic
+only after those checks pass. Use additive schema changes while both versions
+need to run. See [migration commands](backend/Database-Migrations.md) and
+[backup and recovery](Recovery.md).
 
-- Frontend: Runs linting, automated tests, and build verification.
-- Backend: Runs linting, database migrations, and automated tests.
-- Root Tests: Runs JavaScript and Python tests.
-- Docker: Builds frontend and backend images and tests 
-
-## Staging Deployment
-When changes are merged into main, GitHub Actions reruns all checks. Once they pass, the staging deployment begins automatically.
-1. Docker images are built and tagged with the commit SHA.
-2. Images are transferred to the staging server through SSH.
-3. Database migrations are applied.
-4. The new application version starts in the inactive blue or green environment.
-5. Health checks verify that the application is working.
-6. Nginx redirects traffic to the new version.
-
-## Database Migrations
-Alembic is used to manage PostgreSQL database schema changes. Migration files are stored in the backend/migrations/versions directory.
-
-During deployment, the following commands run automatically:
-- python -m alembic upgrade head
-- python -m seed_permissions
-The first command applies pending database migrations, while the second initializes the required roles and permissions.
-
-
-## Health Checks
-- docker compose --env-file backend/.env ps
-This commadnd is used to check the status of docker containers. HEalth checks have been built in, to ensure that docker ontainers are unable to be built and use if it fails health checks
-
-## Log Locations
-- All Services - docker compose --env-file backend/.env logs -f
-- Frontend - docker compose --env-file backend/.env logs -f frontend
-- Backend - docker compose --env-file backend/.env logs -f backend
-- Database - docker compose --env-file backend/.env logs -f database
-- Staging - Gateway	docker logs -f adaptiq-gateway
-- Staging - Database	docker logs -f adaptiq-d
-
-## Troubleshooting
-### Restart Docker containers
-docker compose --env-file backend/.env restart
-
-### Rebuild and start Docker container:
-docker compose --env-file backend/.env up --build -d
-
-### Backup and Recovery Link
-
-For database backup instructions, restoration procedures, deployment rollback steps, and recovery test results, see [Backup and Recovery Instructions](Recovery.md).
+Check `/api/health` through the frontend. If it fails locally, use
+`docker compose ps -a` and `docker compose logs migrate backend frontend`.
+Use `docker compose logs worker redis` to diagnose coaching. On staging,
+inspect `docker logs adaptiq-gateway` and the active slot's Compose logs.

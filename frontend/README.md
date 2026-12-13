@@ -1,22 +1,13 @@
+# Frontend image
 
-Step 1: Switch into frontend folder
-cd frontend
+From the repository root:
 
-Step 2: Tag and build the docker image
-docker build -t react-frontend .
+```sh
+docker build -f frontend/Dockerfile -t adaptiq-frontend .
+docker run --rm -p 127.0.0.1:8080:8080 adaptiq-frontend
+```
 
-Step 3: Publish docker image to docker desktop and push to registry
-docker push docker-username/react-frontend
-
-Step 4: Tag and build docker image of docker repository
- docker build -t docker-username/react-frotend .
-
-Step 3: Confirm that the image has been successfuly built
-docker image ls
-
-Step 4: Push docker image to registry
-docker push docker-username/react-frontend
-
-
-
-P.S. In order to use these commands you must install docker desktop and have the app open. If docker is not open and running in the background, the commands docker commands will fail.
+Open http://localhost:8080 for the landing page and /account-setup for the
+React account setup page. Use [Compose](../Docker_Compose.md) to run the API,
+database and Redis alongside the frontend. Pass the browser-safe
+`VITE_CLERK_PUBLISHABLE_KEY` build argument to enable Clerk.

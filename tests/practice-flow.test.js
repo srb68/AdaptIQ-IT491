@@ -347,6 +347,99 @@ test('the interview studio has an accessible, reopenable first-practice walkthro
   assert.match(interview, /window\.AdaptIQ_UI\.startSession\(\)/);
 });
 
+test('dashboard Settings attaches its controls after parsing and restores focus on close', () => {
+  const start = interview.indexOf('// The dashboard and its Settings panel are below this script.');
+  assert.notEqual(start, -1);
+  const end = interview.indexOf("const dd  = document.getElementById('account-dropdown');", start);
+  const document = pageElements();
+  const listeners = new Map();
+  const getElementById = document.getElementById;
+  let parsed = false;
+  document.getElementById = id => parsed ? getElementById(id) : null;
+  document.addEventListener = (event, listener) => listeners.set(event, listener);
+  vm.runInNewContext(interview.slice(start, end), { document, window: {} });
+  parsed = true;
+  const modal = document.getElementById('settings-modal');
+  const opener = document.getElementById('open-settings-btn-session');
+  const close = document.getElementById('settings-modal-close');
+  let hidden = true;
+  let focused;
+  modal.classList = {
+    contains: () => hidden,
+    add() { hidden = true; },
+    remove() { hidden = false; },
+  };
+  close.focus = () => { focused = close; };
+  opener.focus = () => { focused = opener; };
+  listeners.get('DOMContentLoaded')();
+  opener.listeners.click({ currentTarget: opener });
+  assert.equal(hidden, false);
+  assert.equal(focused, close);
+  close.listeners.click();
+  assert.equal(hidden, true);
+  assert.equal(focused, opener);
+  opener.listeners.click({ currentTarget: opener });
+  listeners.get('keydown')({ key: 'Escape' });
+  assert.equal(hidden, true);
+});
+
+test('the first dashboard walkthrough is optional and its outcome is saved per account', () => {
+  const marker = "const STORAGE_KEY = 'adaptiq-studio-walkthrough-complete'";
+  const start = interview.indexOf(marker);
+  assert.notEqual(start, -1);
+  const begin = interview.lastIndexOf('<script>', start) + '<script>'.length;
+  const document = pageElements();
+  const modal = document.getElementById('walkthrough-modal');
+  const modalClasses = new Set(['hidden']);
+  modal.classList = {
+    add: name => modalClasses.add(name),
+    remove: name => modalClasses.delete(name),
+    contains: name => modalClasses.has(name),
+  };
+  const actions = [];
+  const storage = new Map();
+  const window = {
+    AdaptIQ_Auth: { user: { id: 'first-user' } },
+    AdaptIQ_UI: {
+      showScreen(screen) { actions.push(screen); },
+      startSession() { actions.push('start'); },
+    },
+    dispatchEvent(event) { actions.push(event.detail.status); },
+  };
+  document.createElement = () => ({});
+  document.addEventListener = () => {};
+  document.getElementById('walkthrough-title').focus = () => {};
+  document.getElementById('walkthrough-list').appendChild = () => {};
+  document.getElementById('walkthrough-progress').appendChild = () => {};
+  vm.runInNewContext(interview.slice(begin, interview.indexOf('</script>', start)), {
+    document, window, CustomEvent,
+    localStorage: {
+      getItem: key => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+    },
+  });
+  const click = id => document.getElementById(id).listeners.click();
+  window.AdaptIQ_Walkthrough.startForPractice();
+  assert.deepEqual(actions, ['dashboard']);
+  assert.equal(modal.classList.contains('hidden'), false);
+  click('walkthrough-exit-btn');
+  assert.deepEqual(actions, ['dashboard', 'walkthrough_skipped', 'start']);
+  assert.equal(modal.classList.contains('hidden'), true);
+  window.AdaptIQ_Walkthrough.startForPractice();
+  assert.deepEqual(actions.slice(-2), ['dashboard', 'start']);
+  window.AdaptIQ_Walkthrough.open({ fromSettings: true });
+  click('walkthrough-skip-btn');
+  assert.deepEqual(actions.slice(-2), ['dashboard', 'start']);
+  window.AdaptIQ_Auth.user = { id: 'second-user' };
+  window.AdaptIQ_Walkthrough.startForPractice();
+  assert.equal(actions.at(-1), 'dashboard');
+  assert.equal(modal.classList.contains('hidden'), false);
+  click('walkthrough-next-btn');
+  click('walkthrough-next-btn');
+  click('walkthrough-next-btn');
+  assert.deepEqual(actions.slice(-2), ['walkthrough_completed', 'start']);
+});
+
 test('supervisor dashboard script parses and renders only pseudonymous progress fields', () => {
   const scripts = [...onboardingDashboard.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)];
   assert.ok(scripts.length > 0);
@@ -370,6 +463,8 @@ test('tester progress tracking shows a notice before submitting consented milest
   assert.match(interview, /setup_started/);
   assert.match(interview, /walkthrough_skipped/);
   assert.match(interview, /Continue without tracking/);
+});
+
 test('live setup fields, question types, and step changes are keyboard and screen-reader accessible', () => {
   for (const [id, label] of [
     ['setup-role', 'Target role'],
@@ -397,6 +492,10 @@ test('interrupted setup drafts restore answers, question choices, and the curren
 test('an interrupted setup restores entered role, selected types, and step in the same tab', () => {
   const bank = interview.indexOf('const FALLBACK_BANK');
   const begin = interview.lastIndexOf('<script>', bank) + '<script>'.length;
+  const setupScript = interview.slice(begin, interview.indexOf('</script>', bank));
+  for (const [, id] of setupScript.matchAll(/\$\('([^']+)'\)\.addEventListener/g)) {
+    assert.ok(interview.includes(`id="${id}"`), `setup listener has no element: ${id}`);
+  }
   const source = interview.slice(begin, interview.indexOf('</script>', bank));
   const stored = new Map();
   const storage = {
@@ -522,9 +621,13 @@ test('the guest setup generates built-in questions and starts the dashboard with
   document.getElementById('setup-questions').appendChild = item => renderedQuestions.push(item);
   let questions;
   const actions = [];
+  const aiResponse = deferred();
   vm.runInNewContext(interview.slice(begin, interview.indexOf('</script>', bank)), {
     document,
     sessionStorage,
+    AbortSignal,
+    fetch: () => aiResponse.promise,
+    console: { warn() {} },
     window: {
       AdaptIQ_UI: {
         showScreen: screen => actions.push(screen),
@@ -567,7 +670,15 @@ test('the guest setup generates built-in questions and starts the dashboard with
   click('setup-next-step');
   click('setup-start-btn');
   assert.deepEqual(actions, ['dashboard', 'start']);
-  await click('setup-generate-btn');
+  const priorQuestionCount = renderedQuestions.length;
+  document.getElementById('api-key-input').value = 'test-key';
+  const generation = click('setup-generate-btn');
+  assert.ok(renderedQuestions.length > priorQuestionCount);
+  assert.equal(document.getElementById('setup-generate-btn').disabled, true);
+  aiResponse.resolve(new Response(null, { status: 503 }));
+  await generation;
+  assert.equal(document.getElementById('setup-generate-btn').disabled, false);
+  assert.match(document.getElementById('setup-error').textContent, /questions shown below/);
   click('setup-start-btn');
   click('setup-start-btn');
   assert.deepEqual(actions, ['dashboard', 'start', 'dashboard', 'start']);

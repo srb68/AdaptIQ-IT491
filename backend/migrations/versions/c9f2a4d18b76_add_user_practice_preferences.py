@@ -6,7 +6,6 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-
 revision: str = "c9f2a4d18b76"
 down_revision: str | Sequence[str] | None = "d2e920c4af03"
 branch_labels: str | Sequence[str] | None = None

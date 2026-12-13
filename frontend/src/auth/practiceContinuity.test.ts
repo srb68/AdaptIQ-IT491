@@ -10,9 +10,17 @@ describe("A&P-8 practice continuity", () => {
     const currentQuestion = 4;
     let sessionSeconds = 120;
     let pauseCount = 0;
+    const openSignIn = vi.fn();
+    const restoreProgress = vi.fn();
+    const authenticatedFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ clerk_user_id: "test-user" }),
+    });
+    const clicks: Array<() => Promise<void>> = [];
 
     const browser = Object.assign(new EventTarget(), {
       QuestionManager: {
+        restoreProgress,
         getProgress: () => ({
           questionIndex: currentQuestion,
           totalQuestions: 20,
@@ -20,7 +28,10 @@ describe("A&P-8 practice continuity", () => {
       },
       AdaptIQ_Auth: {
         user: { id: "test-user" },
+        session: { id: "test-session" },
+        openSignIn,
       },
+      AdaptIQ_API: { authenticatedFetch },
       AdaptIQ_PracticeAuthGuard: undefined as
         | { isInterrupted: () => boolean }
         | undefined,
@@ -43,7 +54,9 @@ describe("A&P-8 practice continuity", () => {
         type: "",
         setAttribute: () => {},
         append: () => {},
-        addEventListener: () => {},
+        addEventListener: (event: string, callback: () => Promise<void>) => {
+          if (event === "click") clicks.push(callback);
+        },
       }),
       body: {
         appendChild: () => {},
@@ -58,6 +71,7 @@ describe("A&P-8 practice continuity", () => {
     runInNewContext(script, {
       window: browser,
       document: documentMock,
+      CustomEvent,
     });
 
     expect(
@@ -87,5 +101,18 @@ describe("A&P-8 practice continuity", () => {
     // The existing practice timer can continue.
     sessionSeconds++;
     expect(sessionSeconds).toBe(121);
+
+    browser.dispatchEvent(new CustomEvent("adaptiq:sign-in-required"));
+    await clicks[0]();
+    expect(openSignIn).not.toHaveBeenCalled();
+    expect(authenticatedFetch).toHaveBeenCalledWith("/api/auth/me", {
+      forceRefresh: true,
+      notifyOnUnauthorized: false,
+    });
+    expect(restoreProgress).toHaveBeenCalledWith({
+      questionIndex: currentQuestion,
+      totalQuestions: 20,
+    });
+    expect(browser.AdaptIQ_PracticeAuthGuard?.isInterrupted()).toBe(false);
   });
 });

@@ -38,10 +38,18 @@
     }
   }
 
+  function clearPendingEvents() {
+    const key = queueKey();
+    if (key) {
+      try { sessionStorage.removeItem(key); } catch {}
+    }
+  }
+
   async function post(path, body) {
     if (!activeUserId || !window.AdaptIQ_API) return null;
     const response = await window.AdaptIQ_API.authenticatedFetch(path, {
       method: 'POST',
+      expectedSessionId: window.AdaptIQ_Auth?.session?.id,
       headers: { 'Content-Type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
@@ -51,12 +59,14 @@
 
   async function flush() {
     if (flushing || !activeUserId || !window.AdaptIQ_API) return;
+    const userId = activeUserId;
     flushing = true;
     try {
-      while (readQueue().length) {
+      while (activeUserId === userId && readQueue().length) {
         const event = readQueue()[0];
         try {
           await post('/api/onboarding/events', event);
+          if (activeUserId !== userId) break;
           writeQueue(readQueue().filter(item => item.event_id !== event.event_id));
         } catch {
           break;
@@ -64,6 +74,7 @@
       }
     } finally {
       flushing = false;
+      if (activeUserId && activeUserId !== userId) void flush();
     }
   }
 
@@ -97,11 +108,7 @@
   window.addEventListener('online', () => { void flush(); });
 
   window.AdaptIQ_OnboardingActivity = {
-    clearPendingEvents() {
-      if (activeUserId) {
-        try { sessionStorage.removeItem(queueKey()); } catch {}
-      }
-    },
+    clearPendingEvents,
     recordStep(action, stepId) {
       if (!STEP_IDS.has(stepId) || !['completed', 'skipped'].includes(action)) return;
       enqueue(action === 'completed' ? 'step_completed' : 'step_skipped', stepId);

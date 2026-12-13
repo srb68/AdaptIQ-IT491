@@ -1,7 +1,7 @@
 import hashlib
 import hmac
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from flask import Blueprint, g, jsonify, request
@@ -17,7 +17,6 @@ from db.models import (
     OnboardingState,
     OrganizationMembership,
 )
-
 
 onboarding_activity_bp = Blueprint("onboarding_activity", __name__)
 STEP_ORDER = ("job_details", "interview_type", "customize")
@@ -104,7 +103,7 @@ def record_successful_sign_in():
         g.clerk_session_id.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         with SessionLocal.begin() as db:
             inserted = _insert_event(
@@ -140,7 +139,7 @@ def record_onboarding_event():
     elif step_id is not None:
         return _error("This event must not include a step")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         with SessionLocal.begin() as db:
             state = _ensure_state(db, g.user_id)
@@ -179,7 +178,7 @@ def record_onboarding_event():
 @clerk_required
 @require_permission("onboarding:activity:view")
 def list_organization_onboarding_activity(organization_id):
-    cutoff = datetime.now(timezone.utc) - EVENT_RETENTION
+    cutoff = datetime.now(UTC) - EVENT_RETENTION
     try:
         with SessionLocal() as db:
             rows = db.execute(

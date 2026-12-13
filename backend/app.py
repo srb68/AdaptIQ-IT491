@@ -1,7 +1,5 @@
 import os
 
-import os
-
 from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from sqlalchemy.exc import SQLAlchemyError
@@ -12,7 +10,6 @@ from auth.clerk_session_revoke import (
     revoke_clerk_session,
 )
 from auth.clerk_webhook import clerk_webhook_bp
-from auth.user_practice_preferences import user_practice_preferences_bp
 from auth.onboarding_activity import onboarding_activity_bp
 from auth.onboarding_progress import onboarding_progress_bp
 from auth.permissions import (
@@ -23,6 +20,7 @@ from auth.session_revoke import (
     revoke_all_local_sessions,
     revoke_local_session,
 )
+from auth.user_practice_preferences import user_practice_preferences_bp
 from coaching import init_coaching
 from db.connection import SessionLocal
 from rate_limit import TokenBucketLimiter

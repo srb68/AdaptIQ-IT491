@@ -84,6 +84,13 @@ already linked to another local account.
 
 ### Features that require a verified email
 
+For local Compose testing at `http://localhost:8080`, opt in with
+`CLERK_LOCAL_DEV_SIGN_IN=1` in the root `.env` and include the local origin in
+`CLERK_AUTHORIZED_PARTIES`. This accepts default Clerk development session
+tokens for the local origin and creates a local account only after the Clerk
+Backend API confirms a verified primary email. Staging continues to require
+the configured audience and webhook provisioning.
+
 All authenticated backend features require a local account provisioned from a
 verified Clerk primary email: `/api/auth/me`, logout endpoints, and organization
 permission lookups. Protected feature routes must use `@clerk_required`, which

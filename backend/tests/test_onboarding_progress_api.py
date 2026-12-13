@@ -1,6 +1,6 @@
 import os
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -9,6 +9,7 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 from app import create_app
+from auth.role_permissions import ROLE_PERMISSIONS
 from db.database import Base
 from db.models import (
     OnboardingProgress,
@@ -20,7 +21,6 @@ from db.models import (
     User,
     UserRoleAssignment,
 )
-from auth.role_permissions import ROLE_PERMISSIONS
 
 
 class OnboardingProgressApiTests(unittest.TestCase):
@@ -97,7 +97,7 @@ class OnboardingProgressApiTests(unittest.TestCase):
             return {
                 "user_id": self.session_users[session_id],
                 "status": "active",
-                "created_at": datetime.now(timezone.utc),
+                "created_at": datetime.now(UTC),
             }
 
         self.patches = [
@@ -112,6 +112,7 @@ class OnboardingProgressApiTests(unittest.TestCase):
             patch("auth.clerk_auth.SessionLocal", self.sessions),
             patch("auth.permissions.SessionLocal", self.sessions),
             patch("auth.onboarding_progress.SessionLocal", self.sessions),
+            patch("auth.user_practice_preferences.SessionLocal", self.sessions),
         ]
         for patcher in self.patches:
             patcher.start()
@@ -120,6 +121,31 @@ class OnboardingProgressApiTests(unittest.TestCase):
         self.app = create_app()
         self.app.config["TESTING"] = True
         self.client = self.app.test_client()
+
+    def test_practice_preferences_are_validated_and_owned_by_the_signed_in_user(self):
+        path = "/api/user/preferences"
+        candidate = {"Authorization": "Bearer test-candidate"}
+        coach = {"Authorization": "Bearer test-coach"}
+
+        defaults = self.client.get(path, headers=candidate).get_json()
+        assert defaults["target_role"] == ""
+        assert defaults["audio_feedback_enabled"] is True
+        assert defaults["onboarding_completed"] is False
+        assert self.client.patch(
+            path, headers=candidate, json={"pacing_prompts_enabled": "false"}
+        ).status_code == 400
+        response = self.client.patch(path, headers=candidate, json={
+            "target_role": " Data Analyst ",
+            "audio_feedback_enabled": False,
+            "onboarding_completed": True,
+        })
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert self.client.get(path, headers=candidate).get_json() == response.get_json()
+        assert response.get_json()["target_role"] == "Data Analyst"
+        assert response.get_json()["audio_feedback_enabled"] is False
+        assert response.get_json()["onboarding_completed"] is True
+        assert self.client.get(path, headers=coach).get_json()["target_role"] == ""
 
     def tearDown(self):
         self.engine.dispose()

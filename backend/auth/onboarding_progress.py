@@ -1,13 +1,12 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import delete, select
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 
 from auth.clerk_auth import auth_error, clerk_required
-from auth.permissions import has_permission, require_permission
 from auth.onboarding_progress_policy import (
     COHORT_PATTERN,
     NOTICE_VERSION,
@@ -15,9 +14,9 @@ from auth.onboarding_progress_policy import (
     apply_progress_status,
     progress_json,
 )
+from auth.permissions import has_permission, require_permission
 from db.connection import SessionLocal
 from db.models import OnboardingProgress, Organization, OrganizationMembership
-
 
 onboarding_progress_bp = Blueprint("onboarding_progress", __name__)
 
@@ -108,7 +107,7 @@ def update_my_onboarding_progress(organization_id):
     if data.get("notice_version") != NOTICE_VERSION:
         return _payload_error("The tester progress notice version is outdated")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         with SessionLocal.begin() as db:
             # Insert-on-conflict makes concurrent retries converge on one row.
@@ -191,7 +190,7 @@ def correct_onboarding_progress(organization_id, tester_id):
             if record is None:
                 return auth_error("PROGRESS_NOT_FOUND", "Tester record not found", 404)
             record.onboarding_status = status
-            record.last_activity_at = datetime.now(timezone.utc)
+            record.last_activity_at = datetime.now(UTC)
             record.updated_at = record.last_activity_at
             safe_record = progress_json(record)
     except SQLAlchemyError:

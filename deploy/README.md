@@ -14,6 +14,8 @@ Create the GitHub Actions environment `staging`, restrict it to main, and set th
 
 Set the environment variable `STAGING_CLERK_PUBLISHABLE_KEY` for Vite builds. Use fresh staging credentials. Keep DATABASE_URL out of the raw environment file. The rollout supplies it. Runtime credentials stay in the account's private ~/adaptiq directory and Docker container configuration.
 
+For staging coaching, add `ANTHROPIC_API_KEY` and any optional coaching settings to `STAGING_BACKEND_ENV`. The rollout provisions a private Redis instance shared by Flask and the worker. It starts the active slot's worker after the gateway probes pass. Queue data expires and can be lost if Redis restarts.
+
 Protect main against direct pushes if only merges should deploy. Each main push runs the checks again. The deployment job transfers SHA-tagged images over SSH. The first deployment provisions PostgreSQL 17 with a new named volume `adaptiq-data`. Import any existing staging database before cutover. Back up that volume and coordinate password rotation with PostgreSQL.
 
 Each rollout replaces the inactive stack, runs Alembic once, seeds permissions, then checks the candidate before reloading Nginx. Use backward-compatible migrations because the existing stack serves traffic during upgrades. Failed post-switch probes restore the prior proxy configuration when available. Database changes remain in place. Inspect ~/adaptiq/gateway/nginx.conf and `docker ps` to identify the live stack. Monitor disk space and prune obsolete images periodically.

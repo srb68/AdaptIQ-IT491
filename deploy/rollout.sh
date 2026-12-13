@@ -7,6 +7,14 @@ POSTGRES_PASSWORD=$(<password)
 for net in adaptiq-data adaptiq-edge; do
   docker network inspect "$net" >/dev/null 2>&1 || docker network create "$net"
 done
+if ! docker container inspect adaptiq-redis >/dev/null 2>&1; then
+  docker run -d --name adaptiq-redis --restart unless-stopped --network adaptiq-data redis:7-alpine
+fi
+for i in {1..30}; do
+  if docker exec adaptiq-redis redis-cli ping | grep -qx PONG; then break; fi
+  sleep 1
+done
+docker exec adaptiq-redis redis-cli ping | grep -qx PONG
 if ! docker container inspect adaptiq-db >/dev/null 2>&1; then
   docker run -d --name adaptiq-db --restart unless-stopped --network adaptiq-data \
     -e POSTGRES_USER=adaptiq -e POSTGRES_PASSWORD -v adaptiq-data:/var/lib/postgresql/data postgres:17
@@ -20,8 +28,10 @@ mkdir -p gateway
 chmod 755 gateway
 export SLOT=blue
 if grep -qs web-blue gateway/nginx.conf; then SLOT=green; fi
+previous_slot=green
+if [[ $SLOT == green ]]; then previous_slot=blue; fi
 app() { docker compose -p "adaptiq-$SLOT" -f compose.yml "$@"; }
-app down
+app --profile coaching down
 app run --rm --no-deps -T -w /app/backend backend python -m alembic upgrade head
 app run --rm --no-deps -T -w /app/backend backend python -m seed_permissions
 app up -d --wait --wait-timeout 90
@@ -75,6 +85,11 @@ for i in {1..15}; do
      grep -qi "^X-Release: $SHA" headers &&
      grep -qi "^X-Slot: $SLOT" headers &&
      curl -fsS --max-time 4 http://127.0.0.1:8080/ | grep -i '<html' >/dev/null; then
+    if grep -qE '^ANTHROPIC_API_KEY=.+$' runtime.env; then
+      app --profile coaching up -d --no-deps worker
+    fi
+    docker ps -q --filter "label=com.docker.compose.project=adaptiq-$previous_slot" \
+      --filter label=com.docker.compose.service=worker | xargs -r docker stop
     trap - EXIT
     echo "Serving $SHA on $SLOT"
     exit 0

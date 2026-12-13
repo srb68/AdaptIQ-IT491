@@ -147,7 +147,7 @@ jobs:
           persist-credentials: false
 
       - name: Build Docker Frontend Image
-        run: docker build -t frontend-ci ./frontend
+        run: docker build -f frontend/Dockerfile -t frontend-ci .
 
       - name: Build Docker Backend Image
         if: ${{ !cancelled() }}
@@ -177,7 +177,7 @@ jobs:
         env:
           PUBLIC_KEY: ${{ vars.STAGING_CLERK_PUBLISHABLE_KEY }}
         run: |
-          docker build --build-arg VITE_API_BASE_URL= --build-arg VITE_CLERK_PUBLISHABLE_KEY="$PUBLIC_KEY" -t "adaptiq-frontend:$GITHUB_SHA" frontend
+          docker build -f frontend/Dockerfile --build-arg VITE_CLERK_PUBLISHABLE_KEY="$PUBLIC_KEY" -t "adaptiq-frontend:$GITHUB_SHA" .
           docker build -t "adaptiq-backend:$GITHUB_SHA" backend
           docker save "adaptiq-frontend:$GITHUB_SHA" "adaptiq-backend:$GITHUB_SHA" | gzip > "$RUNNER_TEMP/images.gz"
       - name: Deploy current main over SSH

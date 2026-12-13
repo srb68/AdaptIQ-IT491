@@ -1,10 +1,29 @@
+from clerk_backend_api import Clerk
 from sqlalchemy import func, select
 
+from auth.session_sync import SessionVerificationUnavailable
 from db.models import User
 
 
 class ClerkAccountLinkRequired(ValueError):
     """The verified email belongs to a different local identity."""
+
+
+def provision_verified_clerk_user(db, secret_key, clerk_user_id):
+    try:
+        with Clerk(bearer_auth=secret_key) as clerk:
+            user = clerk.users.get(user_id=clerk_user_id, timeout_ms=5000)
+    except Exception as exc:
+        raise SessionVerificationUnavailable() from exc
+
+    for address in user.email_addresses:
+        if (
+            address.id == user.primary_email_address_id
+            and address.verification
+            and address.verification.status == "verified"
+        ):
+            return sync_clerk_user(db, clerk_user_id, address.email_address)
+    return None
 
 
 def sync_clerk_user(db, clerk_user_id, email):

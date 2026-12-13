@@ -59,9 +59,9 @@
 
 
   async function authenticatedFetch(path, {
-    sameOrigin = false, expectedSessionId, notifyOnUnauthorized = true, ...options
+    sameOrigin = false, expectedSessionId, notifyOnUnauthorized = true, forceRefresh = false, ...options
   } = {}) {
-    const token = await getAccessToken(false, expectedSessionId);
+    const token = await getAccessToken(forceRefresh, expectedSessionId);
     if (expectedSessionId && window.AdaptIQ_Auth?.session?.id !== expectedSessionId) {
       throw new Error("SIGN_IN_REQUIRED");
     }
