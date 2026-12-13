@@ -20,6 +20,6 @@ Each rollout replaces the inactive stack, runs Alembic once, seeds permissions, 
 
 ## Session verification
 
-The disposable CI rehearsal checks PostgreSQL session continuity with a simulated active Clerk response and verifies that an unknown migration revision blocks cutover. Never run the rehearsal on staging.
+The disposable CI rehearsal checks the remote lock, running image tags and PostgreSQL session continuity with a simulated active Clerk response. It rejects health responses after traffic reaches the new slot and verifies that the gateway returns to the previous healthy slot with the same session. Finally it introduces an unknown migration revision and checks that traffic stays on the healthy slot. Never run the rehearsal on staging.
 
 For live verification, use a test account with a valid Clerk session. Call /api/auth/me with its current bearer token before and after deployment using the application's token helper. Confirm HTTP 200, unchanged clerk_user_id and clerk_session_id, and a changed X-Release matching the deployed SHA. Allow normal token renewal. Confirm logout still denies access. Record the release and result without tokens. See [session policy](../backend/docs/SESSION_MANAGEMENT.md).
