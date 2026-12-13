@@ -4,6 +4,23 @@ from auth.role_permissions import ROLE_PERMISSIONS
 from db.connection import SessionLocal
 from db.models import Permission, Role, RolePermission
 
+ROLE_PERMISSIONS = {
+    "candidate": [
+        "practice:view",
+        "practice:create",
+    ],
+    "coach": [
+        "candidate:review",
+        "onboarding:activity:view",
+    ],
+    "organization_admin": [
+        "organization:manage",
+        "candidate:review",
+        "onboarding:activity:view",
+    ],
+}
+
+
 def seed_permissions():
     with SessionLocal.begin() as db:
         for role_name, permission_names in ROLE_PERMISSIONS.items():

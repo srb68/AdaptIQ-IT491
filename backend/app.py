@@ -1,5 +1,7 @@
 import os
 
+import os
+
 from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from sqlalchemy.exc import SQLAlchemyError
@@ -11,6 +13,7 @@ from auth.clerk_session_revoke import (
 )
 from auth.clerk_webhook import clerk_webhook_bp
 from auth.user_practice_preferences import user_practice_preferences_bp
+from auth.onboarding_activity import onboarding_activity_bp
 from auth.onboarding_progress import onboarding_progress_bp
 from auth.permissions import (
     get_user_permissions,
@@ -43,6 +46,7 @@ def create_app():
     )
     app.register_blueprint(clerk_webhook_bp)
     app.register_blueprint(user_practice_preferences_bp)
+    app.register_blueprint(onboarding_activity_bp)
     app.register_blueprint(onboarding_progress_bp)
     demo_limiter = TokenBucketLimiter(capacity=5, refill_per_second=0.5)
 
