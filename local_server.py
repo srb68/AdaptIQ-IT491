@@ -17,9 +17,10 @@ COACHING_PATH = "/api/v1/coaching"
 UUID_PATTERN = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 COACHING_JOB_PATH = re.compile(rf"{COACHING_PATH}/{UUID_PATTERN}/{UUID_PATTERN}")
 PUBLIC_FILES = {
-    "/index.html", "/app.html", "/auth.js", "/api-client.js", "/practice-auth-guard.js",
-    "/metrics-math.js", "/platform.js",
-    "/resume-worker.js", "/speaking-pace.js", "/telemetry-batches.js", "/tracker.js", "/ui.js",
+    "/practice-auth-guard.js",
+    "/resume-worker.js", "/telemetry-batches.js",
+    "/index.html", "/app.html", "/auth.js", "/api-client.js", "/onboarding-activity.js", "/metrics-math.js", "/platform.js",
+    "/resume-worker.js", "/speaking-pace.js", "/tracker.js", "/ui.js",
     "/integration/test.html", "/integration/brain.js",
     "/perception/test.html", "/perception/sensors.js",
 }

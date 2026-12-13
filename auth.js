@@ -44,6 +44,11 @@
       return;
     }
     lastUserId = userId;
+    if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('adaptiq:auth-state', {
+        detail: { signedIn: Boolean(user), userId },
+      }));
+    }
 
     const email = user?.primaryEmailAddress?.emailAddress;
     const identity = email || user?.fullName;
@@ -109,7 +114,11 @@
   async function handleAccountAction(event) {
     if (busy || reloading) return;
     if (!clerk.user) {
-      const practiceUrl = new URL('app.html', window.location.href).href;
+      const currentUrl = new URL(window.location.href);
+      const isAccountPage = /(?:app|onboarding-dashboard)\.html$/.test(currentUrl.pathname);
+      const practiceUrl = isAccountPage
+        ? currentUrl.href
+        : new URL('app.html', currentUrl.href).href;
       const creatingAccount = signUpButtons.includes(event.currentTarget);
       try {
         if (creatingAccount) {
