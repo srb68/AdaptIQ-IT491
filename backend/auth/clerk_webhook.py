@@ -81,20 +81,16 @@ def clerk_webhook():
         }), 400
 
 
-    # For now, acknowledge only verified events.
-    # Database synchronization will be added next.
-
     event_type = event.get("type")
     data = event.get("data") or {}
 
-    # For now, process only new-user events.
-    if event_type != "user.created":
+    # Clerk sends user.created before a user may have completed email
+    # verification. Acknowledge that event and provision the account when
+    # user.updated reports a verified primary email.
+    if event_type not in {"user.created", "user.updated"}:
         return jsonify({
-            "error": {
-                "code": "EVENT_NOT_IMPLEMENTED",
-                "message": "Webhook event handling unavailable",
-            }
-        }), 503
+            "status": "ignored",
+        }), 200
 
     clerk_user_id = data.get("id")
     primary_email_id = data.get("primary_email_address_id")
@@ -113,6 +109,8 @@ def clerk_webhook():
             break
 
     if not clerk_user_id or not verified_email:
+        if clerk_user_id:
+            return jsonify({"status": "verification_pending"}), 200
         return jsonify({
             "error": {
                 "code": "INVALID_USER_DATA",
