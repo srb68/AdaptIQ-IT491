@@ -245,15 +245,15 @@ test('setQuestions() resets index and announces it', () => {
 // ───────────────────────────────────────────────────────────────
 console.log('\n[7] InterviewScorecard (real code from app.html) — end-to-end score path');
 
-function loadScorecard(Bus, srAvailable) {
+function loadScorecard(Bus, srAvailable, transcript = '') {
   const m = html.match(/const InterviewScorecard = \(\(\) => \{[\s\S]*?\nwindow\.InterviewScorecard = InterviewScorecard;/);
   assert(m, 'InterviewScorecard block not found in app.html');
   const sandbox = {
-    Bus, console,
+    Bus, console, TELEMETRY_BATCH_MS: 500,
     setInterval: () => 0, clearInterval: () => {},
     window: {
       MetricsMath: MM,
-      AudioEngine: { hasSpeechRecognition: () => srAvailable },
+      AudioEngine: { hasSpeechRecognition: () => srAvailable, getTranscript: () => transcript },
       AnomalyDetector: { isCalibrating: false },
     },
   };
@@ -264,10 +264,10 @@ function loadScorecard(Bus, srAvailable) {
 
 test('Chrome path: clarity is a real number, weighted into overall', () => {
   const Bus = makeBus();
-  const sc = loadScorecard(Bus, true);
+  const sc = loadScorecard(Bus, true, 'tell me about your team project experience');
   sc.init();
   for (let i = 0; i < 10; i++) Bus.emit('signal:update', { osr: 10, hpd: 20 }); // good eye contact
-  Bus.emit('signal:audio', { pvs: 10, silr: 0, sr: 0, transcript: 'tell me about your team project experience' });
+  Bus.emit('signal:batch', { audio: { pvs: 10, silr: 0, sr: 0 } });
   const s = sc.getScores();
   assert.strictEqual(s.eyeContact, 100);
   assert.strictEqual(s.headStability, 80);
@@ -281,7 +281,7 @@ test('Firefox path: clarity is null and overall does NOT get a free 100', () => 
   const sc = loadScorecard(Bus, false);
   sc.init();
   for (let i = 0; i < 10; i++) Bus.emit('signal:update', { osr: 50, hpd: 40 }); // mediocre
-  Bus.emit('signal:audio', { pvs: 20, silr: 50, sr: 0, transcript: '' });
+  Bus.emit('signal:batch', { audio: { pvs: 20, silr: 50, sr: 0 } });
   const s = sc.getScores();
   assert.strictEqual(s.speechClarity, null);
   // eye=0 (osr 50 ≥ 30), head=60, vocal=100-6-35=59 → overall=(0*.25+60*.20+59*.25)/0.70 ≈ 38.2
@@ -292,10 +292,10 @@ test('Firefox path: clarity is null and overall does NOT get a free 100', () => 
 
 test('filler words ("um, like") reduce clarity', () => {
   const Bus = makeBus();
-  const sc = loadScorecard(Bus, true);
+  const sc = loadScorecard(Bus, true, 'um so like I basically worked on um a project');
   sc.init();
   Bus.emit('signal:update', { osr: 0, hpd: 0 });
-  Bus.emit('signal:audio', { pvs: 0, silr: 0, sr: 0, transcript: 'um so like I basically worked on um a project' });
+  Bus.emit('signal:batch', { audio: { pvs: 0, silr: 0, sr: 0 } });
   const s = sc.getScores();
   assert(s.speechClarity < 100, `clarity=${s.speechClarity} ignored fillers`);
 });
@@ -494,7 +494,7 @@ test('practice speech counts final results, respects mute, and flushes the last 
       createAnalyser() { return {}; }
     } },
     document: { getElementById: () => status },
-    SignalBuffer: class {},
+    SignalBuffer: class { clear() {} },
     speakingPace: {
       finalResult: text => paceResults.push(text),
       interrupt() {},

@@ -23,6 +23,7 @@ from auth.session_revoke import (
     revoke_all_local_sessions,
     revoke_local_session,
 )
+from coaching import init_coaching
 from db.connection import SessionLocal
 from rate_limit import TokenBucketLimiter
 
@@ -41,10 +42,12 @@ def create_app():
                 "origins": cors_origins,
                 "methods": ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
                 "allow_headers": ["Authorization", "Content-Type"],
+                "expose_headers": ["Location", "Retry-After"],
             }
         },
     )
     app.register_blueprint(clerk_webhook_bp)
+    init_coaching(app)
     app.register_blueprint(user_practice_preferences_bp)
     app.register_blueprint(onboarding_activity_bp)
     app.register_blueprint(onboarding_progress_bp)

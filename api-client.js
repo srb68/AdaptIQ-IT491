@@ -11,18 +11,18 @@
   let pendingTokenRequest = null;
 
 
-  async function getAccessToken(forceRefresh = false) {
+  async function getAccessToken(forceRefresh = false, expectedSessionId) {
     await window.AdaptIQAuthReady;
 
-    const clerk = window.AdaptIQ_Auth;
+    const session = window.AdaptIQ_Auth?.session;
 
-    if (!clerk?.session) {
+    if (!session || (expectedSessionId && session.id !== expectedSessionId)) {
       throw new Error("SIGN_IN_REQUIRED");
     }
 
     // Normal requests use Clerk's built-in token cache.
     if (!forceRefresh) {
-      const token = await clerk.session.getToken();
+      const token = await session.getToken();
 
       if (!token) {
         throw new Error("SIGN_IN_REQUIRED");
@@ -34,7 +34,7 @@
     // Share one in-flight forced refresh.
     if (!pendingTokenRequest) {
       const refreshRequest = Promise.resolve().then(
-        () => clerk.session.getToken({ skipCache: true })
+        () => session.getToken({ skipCache: true })
       );
 
       pendingTokenRequest = refreshRequest;
@@ -58,11 +58,17 @@
 
 
 
-  async function authenticatedFetch(path, options = {}) {
-    const token = await getAccessToken();
+  async function authenticatedFetch(path, {
+    sameOrigin = false, expectedSessionId, notifyOnUnauthorized = true, ...options
+  } = {}) {
+    const token = await getAccessToken(false, expectedSessionId);
+    if (expectedSessionId && window.AdaptIQ_Auth?.session?.id !== expectedSessionId) {
+      throw new Error("SIGN_IN_REQUIRED");
+    }
+    options.signal?.throwIfAborted();
 
     const response = await fetch(
-      `${API_BASE_URL}${path}`,
+      sameOrigin ? path : `${API_BASE_URL}${path}`,
       {
         ...options,
         headers: {
@@ -73,7 +79,7 @@
     );
 
     // Check whether the backend requires a new sign-in.
-    if (response.status === 401) {
+    if (notifyOnUnauthorized && response.status === 401) {
       let data = {};
 
       try {

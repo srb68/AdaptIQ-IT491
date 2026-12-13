@@ -155,6 +155,7 @@ function createSpeakingPace({
       attempt = 0;
       answer = episode = null;
       next(questionId, unavailable);
+      return origin;
     },
     next,
     speechStart() {

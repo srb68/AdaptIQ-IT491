@@ -4,11 +4,233 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const createSpeakingPace = require('../speaking-pace.js');
+const createTelemetryBatcher = require('../telemetry-batches.js');
 
 const readPage = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const homepage = readPage('index.html');
 const interview = readPage('app.html');
 const onboardingDashboard = readPage('onboarding-dashboard.html');
+
+const interviewSessionId = '00000000-0000-4000-8000-000000000001';
+const help = { requestType: 'help', questionText: 'Tell me about a project.', message: 'Built-in tip.' };
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function loadCoachingClient(respond) {
+  const events = [];
+  const requests = [];
+  const authEvents = [];
+  const waitTimers = new Map();
+  let nextRequest = 0;
+  const window = { dispatchEvent(event) { authEvents.push(event); } };
+  const start = interview.indexOf('const ClaudeClient =');
+  const end = interview.indexOf('window.ClaudeClient = ClaudeClient;', start);
+  const context = vm.createContext({
+    window, AbortController, AbortSignal, CustomEvent,
+    console: { error() {} },
+    setTimeout(callback, delay) {
+      if (delay === 1500) {
+        const timer = Symbol();
+        waitTimers.set(timer, callback);
+        return timer;
+      }
+      return setTimeout(callback, delay <= 2000 ? 0 : delay);
+    },
+    clearTimeout(timer) {
+      if (typeof timer === 'symbol') waitTimers.delete(timer);
+      else clearTimeout(timer);
+    },
+    crypto: { randomUUID: () => `10000000-0000-4000-8000-${String(++nextRequest).padStart(12, '0')}` },
+    Bus: { emit(type, feedback) { events.push({ type, ...feedback }); } },
+    async fetch(url, options) {
+      const request = { url, ...options, method: options.method || 'GET' };
+      requests.push(request);
+      return respond(request);
+    },
+  });
+  vm.runInContext(readPage('api-client.js'), context);
+  vm.runInContext(interview.slice(start, end) + 'window.ClaudeClient = ClaudeClient;', context);
+  const client = window.ClaudeClient;
+  client.startSession(interviewSessionId, 0);
+  return {
+    client, events, requests, authEvents, window,
+    reachWaitingLimit() {
+      const callbacks = [...waitTimers.values()];
+      waitTimers.clear();
+      callbacks.forEach(callback => callback());
+      return callbacks.length;
+    },
+    signIn() {
+      window.AdaptIQ_Auth = { session: { id: 'clerk-session', async getToken() { return 'clerk-session-token'; } } };
+    },
+  };
+}
+
+function pendingResponse(body) {
+  return Response.json({
+    interviewSessionId: body.interviewSessionId, requestId: body.requestId,
+    status: 'pending', expiresInMs: 45000,
+  }, { status: 202, headers: { 'Retry-After': '2' } });
+}
+
+test('coaching shows a pending status after 1.5 seconds and continues polling the job', async () => {
+  const pollStarted = deferred();
+  const pollResult = deferred();
+  let payload;
+  const { client, events, requests, signIn, reachWaitingLimit } = loadCoachingClient(request => {
+    if (request.method === 'POST') {
+      payload = JSON.parse(request.body);
+      return pendingResponse(payload);
+    }
+    pollStarted.resolve();
+    return pollResult.promise;
+  });
+  await client.generate(help);
+  assert.equal(requests.length, 0);
+  assert.equal(events.pop().message, 'Built-in tip.');
+
+  signIn();
+  const work = client.generate(help);
+  await pollStarted.promise;
+  assert.equal(requests[0].url, '/api/v1/coaching');
+  assert.equal(requests[0].headers.Authorization, 'Bearer clerk-session-token');
+  assert.equal(payload.interviewSessionId, interviewSessionId);
+  assert.equal(payload.questionText, help.questionText);
+  assert.equal(requests[1].headers.Authorization, 'Bearer clerk-session-token');
+  assert.equal(requests[1].url, `/api/v1/coaching/${interviewSessionId}/${payload.requestId}`);
+  assert.match(events[0].message, /Preparing feedback.*keep practicing/);
+  assert.equal(reachWaitingLimit(), 1);
+  assert.equal(events[1].message, 'Feedback is taking a little longer. You can keep practicing.');
+  assert.equal(requests[1].signal.aborted, false);
+  await client.generate(help);
+  assert.equal(requests.length, 2);
+  assert.equal(events.length, 2);
+
+  pollResult.resolve(Response.json({
+    interviewSessionId, requestId: payload.requestId, status: 'completed', text: 'Use a specific example.',
+  }));
+  await work;
+  assert.equal(events[2].message, 'Use a specific example.');
+  assert.equal(requests.length, 2);
+});
+
+test('coaching releases the visible wait even when the initial submission is slow', async () => {
+  const postStarted = deferred();
+  const postResult = deferred();
+  let payload;
+  const { client, events, requests, signIn, reachWaitingLimit } = loadCoachingClient(request => {
+    if (request.method === 'POST') {
+      payload = JSON.parse(request.body);
+      postStarted.resolve();
+      return postResult.promise;
+    }
+    return Response.json({
+      interviewSessionId, requestId: payload.requestId, status: 'completed', text: 'Try a concrete example.',
+    });
+  });
+  signIn();
+  const work = client.generate(help);
+  await postStarted.promise;
+  assert.equal(events.length, 1);
+  assert.equal(reachWaitingLimit(), 1);
+  assert.equal(events.at(-1).message, 'Feedback is taking a little longer. You can keep practicing.');
+  assert.equal(requests[0].signal.aborted, false);
+
+  postResult.resolve(pendingResponse(payload));
+  await work;
+  assert.deepEqual(requests.map(request => request.method), ['POST', 'GET']);
+  assert.equal(events.length, 3);
+  assert.equal(events[2].message, 'Try a concrete example.');
+});
+
+test('coaching handles quota, queue capacity, expiration, provider failure and sign-in interruption', async () => {
+  const responses = [
+    () => new Response(null, { status: 429, headers: { 'Retry-After': '8' } }),
+    () => Response.json({ error: { code: 'COACHING_QUEUE_FULL' } }, { status: 503 }),
+    () => new Response(null, { status: 503 }),
+    request => pendingResponse(JSON.parse(request.body)),
+    () => new Response(null, { status: 410 }),
+    request => pendingResponse(JSON.parse(request.body)),
+    () => Response.json({ status: 'unavailable', error: { code: 'COACHING_PROVIDER_UNAVAILABLE' } }, { status: 502 }),
+    () => Response.json({ sign_in_required: true, error: { code: 'SESSION_ACCESS_DENIED' } }, { status: 401 }),
+  ];
+  const { client, events, authEvents, signIn, reachWaitingLimit } = loadCoachingClient(request => responses.shift()(request));
+  signIn();
+  await client.generate(help);
+  assert.match(events.pop().message, /coaching limit.*8 seconds/);
+  await client.generate(help);
+  assert.match(events.pop().message, /coaching is busy/i);
+  await client.generate(help);
+  assert.match(events.pop().message, /temporarily unavailable/);
+  await client.generate(help);
+  assert.match(events.pop().message, /feedback expired/);
+  await client.generate(help);
+  assert.equal(events.pop().message, 'Coaching feedback is temporarily unavailable. You can keep practicing.');
+  assert.equal(reachWaitingLimit(), 0);
+  await client.generate(help);
+  assert.equal(authEvents[0].type, 'adaptiq:sign-in-required');
+  assert.equal(authEvents[0].detail.code, 'SESSION_ACCESS_DENIED');
+  assert.equal(events.pop().message, 'Built-in tip.');
+});
+
+test('coaching retries with the same ID and cancels a job when the question changes', async () => {
+  const pollStarted = deferred();
+  const lateResult = deferred();
+  const cancelled = deferred();
+  let payload;
+  const { client, events, requests, signIn, reachWaitingLimit } = loadCoachingClient(request => {
+    if (request.method === 'DELETE') {
+      cancelled.resolve();
+      return new Response(null, { status: 204 });
+    }
+    if (request.method === 'POST') {
+      if (!payload) {
+        payload = JSON.parse(request.body);
+        throw new TypeError('Connection interrupted after submit');
+      }
+      return pendingResponse(payload);
+    }
+    pollStarted.resolve();
+    return lateResult.promise;
+  });
+  signIn();
+  const work = client.generate(help);
+  await pollStarted.promise;
+  assert.equal(requests[0].body, requests[1].body);
+  client.changeQuestion(1);
+  assert.equal(requests[2].signal.aborted, true);
+  lateResult.resolve(Response.json({
+    interviewSessionId, requestId: payload.requestId, status: 'completed', text: 'Stale feedback',
+  }));
+  await work;
+  await cancelled.promise;
+  assert.equal(reachWaitingLimit(), 0);
+  assert.deepEqual(requests.map(request => request.method), ['POST', 'POST', 'GET', 'DELETE']);
+  assert.equal(requests[3].url, requests[2].url);
+  assert.equal(events.at(-1).message, 'Ask for a tip on this question.');
+  assert.ok(!events.some(event => event.message === 'Stale feedback'));
+});
+
+test('coaching does not submit the previous interview context after a Clerk session change', async () => {
+  const tokenRequested = deferred();
+  const token = deferred();
+  const { client, requests, window } = loadCoachingClient(() => {
+    assert.fail('Coaching should not send a request after the Clerk session changes');
+  });
+  window.AdaptIQ_Auth = { session: {
+    id: 'old-session', getToken() { tokenRequested.resolve(); return token.promise; },
+  } };
+  const work = client.generate(help);
+  await tokenRequested.promise;
+  window.AdaptIQ_Auth = { session: { id: 'new-session', async getToken() { return 'new-token'; } } };
+  token.resolve('old-token');
+  await work;
+  assert.equal(requests.length, 0);
+});
 
 function pageElements() {
   const elements = new Map();
@@ -271,25 +493,27 @@ test('the guest setup generates built-in questions and starts the dashboard with
   assert.notEqual(bank, -1);
   const begin = interview.lastIndexOf('<script>', bank) + '<script>'.length;
   const document = pageElements();
-  const stepNodes = [1, 2, 3].map(step => ({
-    dataset: { step },
-    classList: { toggle() {} },
-    setAttribute() {},
-    removeAttribute() {},
-  }));
-  document.querySelectorAll = selector => {
-    if (selector === '.setup-type-chip input:checked') return [{ value: 'Behavioral' }];
-    if (selector === '.setup-step') return stepNodes;
-    if (selector === '.setup-prog-step') return stepNodes;
-    return [];
-  };
-  document.querySelector = () => ({ focus() {} });
-  const sessionValues = new Map();
-  const sessionStorage = {
-    getItem: key => sessionValues.get(key) ?? null,
-    setItem: (key, value) => sessionValues.set(key, value),
-    removeItem: key => sessionValues.delete(key),
-  };
+  const makeSteps = () => [1, 2, 3].map(step => {
+    const classes = new Set(step === 1 ? ['active'] : []);
+    return {
+      dataset: { step: String(step) },
+      classList: {
+        contains: name => classes.has(name),
+        toggle(name, enabled) {
+          if (enabled) classes.add(name);
+          else classes.delete(name);
+        },
+      },
+    };
+  });
+  const panels = makeSteps();
+  const progress = makeSteps();
+  let selectedTypes = [{ value: 'Behavioral' }];
+  document.querySelectorAll = selector => ({
+    '.setup-step': panels,
+    '.setup-prog-step': progress,
+    '.setup-type-chip input:checked': selectedTypes,
+  })[selector] || [];
   document.createElement = () => ({
     style: {},
     querySelector: () => ({}),
@@ -310,15 +534,35 @@ test('the guest setup generates built-in questions and starts the dashboard with
     },
   });
   const click = id => document.getElementById(id).listeners.click();
+  const activeSteps = elements => elements.filter(element => element.classList.contains('active')).map(element => element.dataset.step);
+  const validation = document.getElementById('setup-step-error');
   click('weakness-continue-btn');
+  assert.deepEqual(activeSteps(panels), ['1']);
+  click('setup-next-step');
+  assert.deepEqual(activeSteps(panels), ['2']);
+  assert.deepEqual(activeSteps(progress), ['2']);
+  assert.equal(progress[0].classList.contains('done'), true);
+  assert.equal(document.getElementById('setup-prev-step').style.visibility, 'visible');
+  selectedTypes = [];
+  click('setup-next-step');
+  assert.deepEqual(activeSteps(panels), ['2']);
+  assert.equal(validation.style.display, 'block');
+  click('setup-prev-step');
+  assert.deepEqual(activeSteps(panels), ['1']);
+  assert.equal(validation.style.display, 'none');
+  selectedTypes = [{ value: 'Behavioral' }];
   click('setup-next-step');
   click('setup-next-step');
+  assert.deepEqual(activeSteps(panels), ['3']);
+  assert.equal(document.getElementById('setup-next-step').style.display, 'none');
   await click('setup-generate-btn');
   click('setup-start-btn');
   assert.ok(questions.length > 0);
   assert.equal(renderedQuestions.length, questions.length);
   assert.deepEqual(actions, ['dashboard', 'start']);
   click('weakness-continue-btn');
+  assert.deepEqual(activeSteps(panels), ['1']);
+  assert.equal(document.getElementById('setup-next-step').style.display, '');
   click('setup-next-step');
   click('setup-next-step');
   click('setup-start-btn');
@@ -483,6 +727,7 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   assert.notEqual(start, -1);
   const document = pageElements();
   const listeners = new Map();
+  const pageEvents = new Map();
   const mediaRequests = [];
   const audioOnly = { getVideoTracks: () => [], getAudioTracks: () => [{}] };
   let now = 0;
@@ -491,11 +736,32 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   let summary;
   let initializedStream;
   let sensorsStopped = false;
+  let brainResets = 0;
+  const batches = [];
+  const coachingActions = [];
+  const ClaudeClient = {
+    startSession(id, index) { coachingActions.push(['start', id, index]); },
+    changeQuestion(index) { coachingActions.push(['question', index]); },
+    endSession() { coachingActions.push(['end']); },
+  };
+  const sandbox = {
+    interviewTelemetry: null,
+    createTelemetryBatcher(sessionId, startedAt, publish) {
+      return createTelemetryBatcher(sessionId, startedAt, publish, {
+        now: () => now,
+        schedule: () => 1,
+        cancel() {},
+      });
+    },
+  };
   const AudioEngine = {
     reset() {},
     getSpeechDiagnostics() { return { supported: true, recognizedWords: 289, speechStarts: 1, speechEnds: 1, error: null }; },
     startSpeech() { speechStarted = true; },
     async flushSpeech() {
+      assert.equal(sandbox.interviewTelemetry, null);
+      assert.equal(batches.length, 1);
+      assert.deepEqual(coachingActions.at(-1), ['end']);
       now += 500;
       speakingPace.finalResult('Let me start again. Sample answer text.', 0.9);
     },
@@ -508,12 +774,17 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   };
   const BrainManager = {
     init() {}, start() {}, stop() {},
+    reset() { brainResets++; },
     endSession(result) { summary = result; },
   };
-  await vm.runInNewContext(interview.slice(start, interview.indexOf('</script>', start)), {
-    window: { AudioEngine, QuestionManager, SensorManager, BrainManager, addEventListener() {} },
+  Object.assign(sandbox, {
+    window: { AudioEngine, QuestionManager, SensorManager, BrainManager, ClaudeClient,
+      addEventListener(name, listener) { pageEvents.set(name, listener); } },
     AudioEngine, QuestionManager, SensorManager, BrainManager, speakingPace, document,
-    Bus: { on(event, listener) { listeners.set(event, listener); } },
+    Bus: {
+      on(event, listener) { listeners.set(event, listener); },
+      emit(event, batch) { if (event === 'signal:batch') batches.push(batch); },
+    },
     performance: { now: () => now },
     crypto: { randomUUID: () => 'practice-session' },
     navigator: { mediaDevices: {
@@ -524,6 +795,7 @@ test('app wiring falls back to microphone-only practice and passes the review a 
       },
     } },
   });
+  await vm.runInNewContext(interview.slice(start, interview.indexOf('</script>', start)), sandbox);
   await listeners.get('profile:selected')({ weaknesses: ['stuttering'] });
   assert.equal(mediaRequests.length, 2);
   assert.equal(mediaRequests[1].audio, true);
@@ -535,14 +807,18 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   speakingPace.speechStart();
   now = 2000;
   speakingPace.speechEnd();
-  now = 143000;
+  now = 143100;
+  const activeTelemetry = sandbox.interviewTelemetry;
+  activeTelemetry.addAudio({ ves: 2, pvs: 3, silr: 4, sr: 5 });
+  now = 143200;
   const end = document.getElementById('btn-end-session');
   await end.listeners.click({ currentTarget: end });
   assert.equal(sensorsStopped, true);
+  assert.equal(brainResets, 1);
   assert.equal(end.disabled, false);
   assert.equal(summary.sessionId, 'practice-session');
   assert.equal(summary.recognition.recognizedWords, 289);
-  assert.equal(summary.answers[0].answerLengthMs, 143000);
+  assert.equal(summary.answers[0].answerLengthMs, 143200);
   assert.equal(summary.overallWpm, 121);
   assert.equal(summary.status, 'not enough data');
   assert.equal(summary.findings[0].kind, 'possible_restart');
@@ -550,4 +826,22 @@ test('app wiring falls back to microphone-only practice and passes the review a 
   assert.equal(summary.findings[0].endMs, 2000);
   assert.match(summary.findings[0].message, /may have restarted a sentence/);
   assert.doesNotMatch(JSON.stringify(summary), /Sample answer text/);
+  assert.equal(batches[0].sessionId, summary.sessionId);
+  assert.deepEqual(coachingActions, [['start', summary.sessionId, 0], ['end']]);
+  assert.equal(batches[0].startMs, 143000);
+  assert.equal(batches[0].endMs, 143200);
+  assert.equal(batches[0].partial, true);
+
+  listeners.get('session:started')();
+  listeners.get('question:changed')({ index: 1 });
+  assert.deepEqual(coachingActions.at(-1), ['question', 1]);
+  const abandonedTelemetry = sandbox.interviewTelemetry;
+  abandonedTelemetry.addGaze({ gds: 5, osr: 20 });
+  pageEvents.get('pagehide')();
+  assert.deepEqual(coachingActions.at(-1), ['end']);
+  assert.equal(sandbox.interviewTelemetry, null);
+  assert.equal(brainResets, 2);
+  now += 200;
+  abandonedTelemetry.finish();
+  assert.equal(batches.length, 1);
 });
